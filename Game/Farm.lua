@@ -3,7 +3,8 @@
 -- what's worth gathering at your skill, and whether a gathered material is worth more
 -- raw or crafted.
 --   db.farm.current   the running session: { start, items = { [itemID] = qty }, coin, zone, zones }
---   db.farm.sessions  finished sessions, newest last: the same plus stop, value
+--   db.farm.sessions  finished sessions, newest last: the same plus stop, value, and
+--                     prices = { [itemID] = { unit, where } } as they were when it ended
 --   db.farm.seen      [itemID] = { count, zone }: everything looted during sessions
 -- Loot is read from the loot window (each slot as it's taken); coin is the money gained
 -- while the loot window was open.
@@ -46,6 +47,11 @@ function Farm:Stop(now)
 	s.stop = now or APG:Now()
 	s.zone = self:MainZone(s)
 	s.value = self:Value(s.items) + s.coin
+	s.prices = {}
+	for itemID in pairs(s.items) do
+		local unit, where = self:UnitValue(itemID)
+		if unit then s.prices[itemID] = { unit = unit, where = where } end
+	end
 	f.sessions[#f.sessions + 1] = s
 	while #f.sessions > MAX_SESSIONS do table.remove(f.sessions, 1) end
 	f.current = nil
@@ -294,10 +300,13 @@ function Farm:Toggle()
 	if self:Current() then
 		local s = self:Stop()
 		local st = self:Stats(s)
-		APG:Print("farming stopped: %s in %d min%s.", APG:Money(st.value), math.floor(st.secs / 60),
+		APG:Print("farming stopped: %s in %d min%s. Your report is open; past ones are under Gather > History.",
+			APG:Money(st.value), math.floor(st.secs / 60),
 			st.perHour and (" (" .. APG:Money(st.perHour, true) .. " an hour)") or "")
+		if APG.FarmTracker then APG.FarmTracker:ShowReport(#self:Data().sessions) end
 	else
 		self:Start()
+		if APG.Panel then APG.Panel.farmSession = nil end -- show the live session
 		APG:Print("farming session started. Go gather; press Stop on the tracker (or /apg farm) when you're done.")
 	end
 	if APG.Panel then APG.Panel:Refresh() end

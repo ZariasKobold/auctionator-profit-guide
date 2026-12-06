@@ -297,32 +297,45 @@ local function minutes(secs)
 	return m .. "m"
 end
 
+-- The running session, or a finished session's report (Panel.farmSession picks which;
+-- nil means the running one, or else the latest).
 function Panel:GatherSession(now)
 	now = now or APG:Now()
 	local Farm = APG.Farm
-	local s = Farm:Current()
+	local sessions = Farm:Data().sessions
+	local s, live = Farm:Current(), true
+	if self.farmSession or not s then
+		s, live = sessions[self.farmSession or #sessions], false
+	end
 	local rows = {}
 	local headers = { name = "Loot", strategy = "Sell to", each = "Each", total = "Worth" }
 	if not s then
-		local last = Farm:Data().sessions
-		last = last[#last]
 		rows[#rows + 1] = wide("Press |cffffd100Start farming|r, then go gather. Everything you loot is counted.", "")
-		if last then
-			local st = Farm:Stats(last)
-			rows[#rows + 1] = wide(string.format("Last session: %s, %s, worth %s", st.zone or "?", minutes(st.secs), money(st.value)),
-				st.perHour and (money(st.perHour) .. "/h") or "")
-		end
+		rows[#rows + 1] = wide("Or type /apg farm, or right-click Profit Guide in the minimap's addons menu.", "")
 		return { headers = headers, rows = rows }
 	end
 	local st = Farm:Stats(s, now)
-	rows[#rows + 1] = wide(string.format("Farming in %s for %s", st.zone or "?", minutes(st.secs)), "")
-	rows[#rows + 1] = wide("Loot worth (AH after cut, or vendor)", money(st.value - s.coin))
-	if s.coin > 0 then rows[#rows + 1] = wide("Coin looted", money(s.coin)) end
-	rows[#rows + 1] = wide(GOLD:format("Gold per hour"), st.perHour and money(st.perHour) or "after a minute")
+	if live then
+		rows[#rows + 1] = wide(string.format("Farming in %s for %s", st.zone or "?", minutes(st.secs)), "")
+	else
+		local when = ""
+		if type(date) == "function" then
+			local ok, d = pcall(date, "%a %b %d, %H:%M", s.start)
+			when = ok and (", " .. d) or ""
+		end
+		rows[#rows + 1] = wide(GOLD:format("Session report") .. string.format(": %s%s, %s", st.zone or "?", when, minutes(st.secs)), "")
+	end
+	rows[#rows + 1] = wide("Loot worth (AH after cut, or vendor)", money(st.value - (s.coin or 0)))
+	if (s.coin or 0) > 0 then rows[#rows + 1] = wide("Coin looted", money(s.coin)) end
+	rows[#rows + 1] = wide(GOLD:format("Total") .. (st.perHour and ("  |  " .. GOLD:format("gold per hour") .. " " .. money(st.perHour)) or ""),
+		money(st.value))
 	if st.unpriced > 0 then rows[#rows + 1] = wide(string.format("|cff888888%d items have no price yet (scan the AH)|r", st.unpriced), "") end
 	local items = {}
 	for itemID, qty in pairs(s.items) do
-		local unit, where = Farm:UnitValue(itemID)
+		local unit, where
+		-- A finished session uses the prices from when it ended (older ones: today's).
+		local p = not live and s.prices and s.prices[itemID]
+		if p then unit, where = p.unit, p.where else unit, where = Farm:UnitValue(itemID) end
 		items[#items + 1] = { item = itemID, qty = qty, unit = unit, where = where, worth = unit and unit * qty or 0 }
 	end
 	table.sort(items, function(a, b) return a.worth > b.worth end)
@@ -332,8 +345,9 @@ function Panel:GatherSession(now)
 			strategy = it.where == "ah" and "AH" or it.where == "vendor" and "Vendor" or "?",
 			each = it.unit and money(it.unit) or "?",
 			total = it.unit and money(it.worth) or "?",
-		} }
+		}, itemID = it.item }
 	end
+	if #items == 0 then rows[#rows + 1] = wide("No loot recorded.", "") end
 	return { headers = headers, rows = rows }
 end
 
@@ -382,7 +396,7 @@ function Panel:GatherHistory()
 			profit = money(z.perHour), confidence = tostring(z.sessions) } }
 	end
 	if #zones == 0 then rows[#rows + 1] = wide("   None yet: finish a farming session.", "") end
-	rows[#rows + 1] = heading("Recent sessions")
+	rows[#rows + 1] = heading("Recent sessions (click one for its report)")
 	local sessions = Farm:Data().sessions
 	for i = #sessions, math.max(1, #sessions - 7), -1 do
 		local st = Farm:Stats(sessions[i])
@@ -391,8 +405,11 @@ function Panel:GatherHistory()
 			local ok, d = pcall(date, "%a %H:%M", sessions[i].start)
 			when = ok and (d .. "  ") or ""
 		end
+		local index = i
 		rows[#rows + 1] = { cells = { name = when .. (st.zone or "?"), each = money(st.value), total = minutes(st.secs),
-			profit = st.perHour and money(st.perHour) or "-" } }
+			profit = st.perHour and money(st.perHour) or "-" },
+			onClick = function() APG.FarmTracker:ShowReport(index) end,
+			tip = "Click to see this session's report" }
 	end
 	return { headers = { name = "Zone", each = "Worth", total = "Time", profit = "Per hour", confidence = "Runs" }, rows = rows }
 end
@@ -467,6 +484,20 @@ end
 local function hideTooltip() if GameTooltip then GameTooltip:Hide() end end
 
 function Panel:ShowTooltip(row)
+	local e = row.entry
+	if e and GameTooltip then
+		if e.itemID then
+			local info = APG.Items:Get(e.itemID)
+			GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+			if info and info.link then GameTooltip:SetHyperlink(info.link) else GameTooltip:SetText(APG.Items:Name(e.itemID)) end
+			GameTooltip:Show()
+		elseif e.tip then
+			GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+			GameTooltip:SetText(e.tip, 1, 1, 1)
+			GameTooltip:Show()
+		end
+		return
+	end
 	local o = row.opportunity
 	if not o or not GameTooltip then return end
 	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
@@ -490,6 +521,10 @@ function Panel:ShowTooltip(row)
 end
 
 function Panel:ClickRow(row)
+	if row.entry and row.entry.onClick then
+		row.entry.onClick()
+		return
+	end
 	local o = row.opportunity
 	if not o then return end
 	local info = APG.Items:Get(o.itemID)
@@ -785,6 +820,7 @@ function Panel:Build()
 			b:SetText(view.label)
 			b:SetScript("OnClick", function()
 				Panel.view[tabKey], Panel.offset = view.key, 0
+				if view.key == "session" then Panel.farmSession = nil end
 				Panel:Refresh()
 			end)
 			b:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, view.tip, true) end)
@@ -926,11 +962,12 @@ function Panel:Refresh()
 
 	for i, row in ipairs(self.rows) do
 		local entry = list[i + self.offset]
-		row.opportunity = nil
+		row.opportunity, row.entry = nil, nil
 		if not entry or (chart and i > CHART_ROWS) then
 			row:Hide()
 		elseif ledger then
 			row:Show()
+			row.entry = entry
 			row.icon:Hide()
 			row.cells.name:SetWidth(entry.wide and WIDE_WIDTH or NAME_WIDTH)
 			local color = COLORS[entry.color] or { 1, 1, 1 }

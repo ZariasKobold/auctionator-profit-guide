@@ -524,6 +524,20 @@ class FarmTests(EngineTestCase):
         done = F.Stop(F, NOW + 1800)
         T.Update(T)
         self.assertFalse(T.frame.IsShown(T.frame))
+        self.assertEqual(round(to_py(done["prices"][1])["unit"]), 95)
+        # The finished session's report, and History rows that reopen it.
+        P = self.apg.Panel
+        T.ShowReport(T, 1)
+        report = to_py(P.GatherSession(P, NOW + 3600))
+        texts = [to_py(r["cells"]).get("name", "") for r in report["rows"]]
+        self.assertTrue(any("Session report" in t for t in texts))
+        self.assertTrue(any("Linen Cloth x4" in t for t in texts))
+        history = P.GatherHistory(P)
+        clickable = [r for r in to_py(history["rows"]) if r.get("onClick") is not None]
+        self.assertEqual(len(clickable), 1)
+        P.farmSession = None
+        clickable[0]["onClick"]()
+        self.assertEqual(P.farmSession, 1)
         st = to_py(F.Stats(F, done))
         self.assertAlmostEqual(st["value"], 4 * 95 + 250)
         self.assertAlmostEqual(st["perHour"], (4 * 95 + 250) * 2)

@@ -57,7 +57,7 @@ function Tracker:Build()
 	open:SetSize(60, 20)
 	open:SetPoint("TOPRIGHT", stop, "BOTTOMRIGHT", 0, -2)
 	open:SetText("Details")
-	open:SetScript("OnClick", function() Tracker:OpenGather() end)
+	open:SetScript("OnClick", function() Tracker:ShowReport(nil) end)
 
 	f:SetScript("OnEnter", function(frame)
 		if not GameTooltip then return end
@@ -116,6 +116,13 @@ end
 function Tracker:StopTicker()
 	if self.ticker and self.ticker.Cancel then self.ticker:Cancel() end
 	self.ticker = nil
+end
+
+-- Opens the Gather tab's session view: the running session, or a finished one's report
+-- (index into db.farm.sessions; nil shows the running or latest one).
+function Tracker:ShowReport(index)
+	APG.Panel.farmSession = index
+	self:OpenGather()
 end
 
 function Tracker:OpenGather()
