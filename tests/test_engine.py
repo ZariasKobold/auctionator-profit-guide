@@ -403,10 +403,11 @@ class UITests(EngineTestCase):
         row = to_py(P.RowData(P, self.apg.opportunities[1]))
         self.assertEqual(row["name"], "Copper Bar x4")
         self.assertEqual(row["strategy"], "Underpriced")
-        P.filter = "ledger"
-        for view in to_py(P.LEDGER_VIEWS):
-            P.ledgerView = view["key"]
-            P.Refresh(P)
+        for tab in ("ledger", "gather"):
+            P.filter = tab
+            for view in to_py(P.VIEWS[tab]):
+                P.view[tab] = view["key"]
+                P.Refresh(P)
         summary = to_py(P.LedgerSummary(P, NOW))
         profit = to_py(summary["rows"][0]["cells"])
         self.assertEqual((profit["each"], profit["profit"]), ("4s", "4s"))  # sold for 900 net, bought for 500
@@ -459,6 +460,64 @@ class UITests(EngineTestCase):
         lines = [tuple(to_py(l)) for l in to_py(self.apg.Tooltip.Lines(self.apg.Tooltip, 1, NOW))]
         self.assertIn(("Usual price (7 days)", "1s"), lines)
         self.assertIn(("Price swings", "steady"), lines)
+
+
+class FarmTests(EngineTestCase):
+    def test_session_loot_coin_and_gold_per_hour(self):
+        F = self.apg.Farm
+        self.record(1, [100] * 3)  # Linen Cloth sells for 100c (95c after the cut)
+        self.lua.execute("""
+            MONEY = 1000
+            GetMoney = function() return MONEY end
+            GetNumLootItems = function() return 2 end
+            GetLootSlotLink = function(slot) if slot == 1 then return "|Hitem:1::|h[Linen Cloth]|h" end end
+            GetLootSlotInfo = function(slot) return 0, "Linen Cloth", 4 end
+        """)
+        F.Start(F, NOW)
+        self.assertIsNotNone(F.Current(F))
+        fire = self.lua.globals().FIRE
+        fire("LOOT_READY")
+        self.lua.execute("MONEY = 1250")
+        fire("LOOT_SLOT_CLEARED", 1)
+        fire("LOOT_SLOT_CLEARED", 2)  # the coin slot: no item
+        fire("LOOT_CLOSED")
+        s = F.Current(F)
+        self.assertEqual((s["items"][1], s["coin"]), (4, 250))
+        self.assertEqual(to_py(self.db.farm.seen[1])["count"], 4)
+        done = F.Stop(F, NOW + 1800)
+        st = to_py(F.Stats(F, done))
+        self.assertAlmostEqual(st["value"], 4 * 95 + 250)
+        self.assertAlmostEqual(st["perHour"], (4 * 95 + 250) * 2)
+        self.assertIsNone(F.Current(F))
+        self.assertEqual(len(to_py(F.Zones(F))), 1)
+        # Loot outside a session isn't counted.
+        F.Loot(F, 1, 5)
+        self.assertEqual(to_py(self.db.farm.seen[1])["count"], 4)
+
+    def test_worth_farming_and_raw_or_craft(self):
+        F = self.apg.Farm
+        self.lua.execute("""
+            GetProfessions = function() return 1, nil end
+            GetProfessionInfo = function() return "Skinning", 0, 120 end
+        """)
+        self.record(2318, [50] * 3)   # Light Leather
+        self.record(4234, [500] * 3)  # Heavy Leather (needs 150)
+        rows = to_py(F.WorthFarming(F))
+        first = rows[0]
+        self.assertEqual((first["item"], first["canGather"]), (2318, True))
+        heavy = next(r for r in rows if r["item"] == 4234)
+        self.assertFalse(heavy["canGather"])
+        self.assertTrue(all(r["profession"] == "Skinning" for r in rows))
+        # A known recipe turning 2 Light Leather + 1 Coarse Thread into item 5 (sells 400c).
+        self.db.recipes = self.lua.eval("""{ [7] = { id = 7, name = 'Boots', profession = 'Leatherworking',
+            reagents = { { item = 2318, count = 2 }, { item = 6, count = 1 } }, creates = { item = 5, min = 1, max = 1 } } }""")
+        self.apg.Professions.Known(self.apg.Professions)[7] = True
+        self.record(6, [10] * 3)
+        self.record(5, [400] * 3)
+        best = to_py(F.RawOrCraft(F))[0]
+        self.assertEqual(best["item"], 2318)
+        self.assertAlmostEqual(best["crafted"], (400 * 0.95 - 10) / 2)
+        self.assertAlmostEqual(best["raw"], 50 * 0.95)
 
 
 class BuildDataTests(unittest.TestCase):

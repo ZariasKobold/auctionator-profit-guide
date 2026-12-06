@@ -2,7 +2,7 @@
 ## Title: Auctionator |cffffd100Profit Guide|r
 ## Notes: Fallback TOC. The game prefers AuctionatorProfitGuide_Forever.toc.
 ## Author: Draconic Designs
-## Version: 0.2.1
+## Version: 0.3.0
 ## X-License: MIT
 ## Dependencies: Auctionator
 ## SavedVariables: AuctionatorProfitGuideDB
@@ -11,6 +11,7 @@
 
 Core.lua
 Data\Disenchant.lua
+Data\Gather.lua
 Data\Generated\Vendors.lua
 Data\Generated\Recipes.lua
 Engine\Market.lua
@@ -27,6 +28,7 @@ Game\Scan.lua
 Game\Merchant.lua
 Game\Mail.lua
 Game\Professions.lua
+Game\Farm.lua
 UI\Panel.lua
 UI\Tooltip.lua
 Probe.lua

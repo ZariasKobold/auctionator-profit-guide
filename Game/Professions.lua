@@ -45,7 +45,7 @@ function Professions:IsOthers()
 	return false
 end
 
--- This character's profession names (a set), from GetProfessions.
+-- This character's professions: { [name] = skill level }, from GetProfessions.
 function Professions:Mine()
 	local out = {}
 	if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then return out end
@@ -54,9 +54,9 @@ function Professions:Mine()
 	for i = 1, 7 do
 		local index = APG:Number(list[i])
 		if index then
-			local ok, name = pcall(GetProfessionInfo, index)
+			local ok, name, _, skill = pcall(GetProfessionInfo, index)
 			name = ok and APG:Readable(name)
-			if type(name) == "string" then out[name] = true end
+			if type(name) == "string" then out[name] = APG:Number(skill) or 1 end
 		end
 	end
 	return out

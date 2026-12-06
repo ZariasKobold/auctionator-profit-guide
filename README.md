@@ -17,6 +17,7 @@ Everything below is built and covered by tests against a stand-in for the game. 
 | **Vendor to AH** | Things vendors sell that go for more on the AH. Vendors you visit are learned automatically, and they're marked with a coin in the vendor window. |
 | **Crafting** | Materials cost less than the crafted item sells for. Uses the recipes this character knows (open each profession window once). The **Filter** button switches to every recipe the guide has seen (from chat links, other characters) and hides professions. |
 | **Disenchant** | Armor and weapons worth more as disenchanting materials. |
+| **Gather** | For gathering professions: a farming session tracker (gold per hour), what's worth gathering at your skill, and whether to sell gathered materials raw or craft them first. |
 | **Faction gap** | Cheaper at this house than at the other one (faction vs neutral), after the other house's cut. |
 
 Every opportunity shows cost, profit, return on investment, and a **confidence** score: how fresh the prices are, how many days of history there are, how much the price swings, and how often your own listings of it sell.
@@ -35,6 +36,7 @@ Every opportunity shows cost, profit, return on investment, and a **confidence**
 | `/apg` | Open or close the Profit panel |
 | `/apg plan` | The best flips for your gold and free bag space |
 | `/apg ledger` | Your books: Summary, Strategies, Items, and Stock views |
+| `/apg farm` | Start or stop a farming session |
 | `/apg goal 50g` | Set a weekly profit goal (shown on the ledger's Summary) |
 | `/apg cut neutral 15` | Set an auction house's cut (defaults: 5% faction, 15% neutral) |
 | `/apg minprofit 500` | Hide opportunities worth less than this many copper |
@@ -51,6 +53,17 @@ The Ledger tab works like a shop's books, with four views (buttons along the bot
 - **Stock:** everything you bought that hasn't sold: what you paid, what it's worth now, how long you've held it, and advice once it's older than 3 days (relist, vendor it, or hold).
 
 Purchases are recorded when they were one of the addon's opportunities: AH purchases (from won-auction mail and commodity buys) and vendor-flip buys. Sales come from AH sale mail and from selling flipped items to vendors. Profit is matched oldest-purchase-first, so it lands on the strategy that bought the item. Listings you post are remembered with their deposit, so an expired auction counts its lost deposit.
+
+### Gathering
+
+The **Gather** tab has four views:
+
+- **Session:** press **Start farming**, go skin, mine, pick herbs, or fish, and press **Stop farming** when you're done. Everything you loot (and coin) is added up at its AH value after the cut, or its vendor price if that's more, with your gold per hour.
+- **Worth farming:** what your gathering professions can gather at your skill, by AH price, with how many are listed. Things you can't gather yet are greyed out. Items you loot while farming are added.
+- **Raw or craft:** for gathered materials that go into a recipe you know, what one is worth sold raw vs crafted (the finished item minus the other materials).
+- **History:** your best zones by gold per hour, and recent sessions.
+
+The gathering lists (`Data/Gather.lua`) are the classic ones; Forever may differ.
 
 ### Reading the opportunity columns
 

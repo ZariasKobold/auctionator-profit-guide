@@ -32,6 +32,8 @@ Panel.TABS = {
 		"Armor and weapons worth more as disenchanting materials than as they are." } },
 	{ key = "factionGap", label = "Gap", tip = { "Faction gap",
 		"Cheaper here than at the other house (faction vs neutral), after the other house's cut. Needs scans at both." } },
+	{ key = "gather", label = "Gather", tip = { "Gathering",
+		"For Skinning, Mining, Herbalism, and Fishing: track a farming session's gold per hour, see what's worth gathering at your skill, and whether to sell materials raw or craft them first." } },
 	{ key = "plan", label = "Plan", tip = { "Plan",
 		"The best set of flips for the gold you have and your free bag space." } },
 	{ key = "ledger", label = "Ledger", tip = { "Ledger",
@@ -109,7 +111,21 @@ Panel.LEDGER_VIEWS = {
 	{ key = "stock", label = "Stock", tip = { "Stock on hand",
 		"Everything you bought that hasn't sold yet: what you paid, what it's worth now, and how long you've held it. Older than 3 days gets advice." } },
 }
-Panel.ledgerView = "summary"
+
+Panel.GATHER_VIEWS = {
+	{ key = "session", label = "Session", tip = { "Farming session",
+		"Press Start farming, then go gather. Everything you loot is added up at its AH value (after the cut) or vendor price, whichever is more, with your gold per hour." } },
+	{ key = "worth", label = "Worth farming", tip = { "Worth farming",
+		"What your gathering professions can gather at your skill, by AH price, with how many are listed (a lot listed means it sells, but slower). Items you loot while farming are added too." } },
+	{ key = "rawcraft", label = "Raw or craft", tip = { "Raw or craft",
+		"For materials you gather that go into a recipe you know: what each one is worth sold raw, and worth crafted (the finished item minus the other materials)." } },
+	{ key = "history", label = "History", tip = { "Farming history",
+		"Your best zones by gold per hour, and your recent sessions." } },
+}
+
+-- Tabs that show views (buttons along the bottom) instead of opportunities.
+Panel.VIEWS = { ledger = Panel.LEDGER_VIEWS, gather = Panel.GATHER_VIEWS }
+Panel.view = { ledger = "summary", gather = "session" }
 
 local GOLD = "|cffffd100%s|r"
 local DAY = 86400
@@ -257,12 +273,128 @@ function Panel:LedgerStock(now)
 	return { headers = { name = "Item", strategy = "Advice", each = "Paid", total = "Worth now", profit = "Gain", roi = "Held" }, rows = rows }
 end
 
-function Panel:LedgerView(now)
-	local v = self.ledgerView
+function Panel:ViewData(now)
+	local v = self.view[self.filter]
+	if self.filter == "gather" then
+		if v == "worth" then return self:GatherWorth() end
+		if v == "rawcraft" then return self:GatherRawCraft() end
+		if v == "history" then return self:GatherHistory(now) end
+		return self:GatherSession(now)
+	end
 	if v == "strategies" then return self:LedgerStrategies() end
 	if v == "items" then return self:LedgerItems() end
 	if v == "stock" then return self:LedgerStock(now) end
 	return self:LedgerSummary(now)
+end
+
+------------------------------------------------------------------------------
+-- Gather views
+------------------------------------------------------------------------------
+
+local function minutes(secs)
+	local m = math.floor(secs / 60)
+	if m >= 60 then return string.format("%dh %dm", math.floor(m / 60), m % 60) end
+	return m .. "m"
+end
+
+function Panel:GatherSession(now)
+	now = now or APG:Now()
+	local Farm = APG.Farm
+	local s = Farm:Current()
+	local rows = {}
+	local headers = { name = "Loot", strategy = "Sell to", each = "Each", total = "Worth" }
+	if not s then
+		local last = Farm:Data().sessions
+		last = last[#last]
+		rows[#rows + 1] = wide("Press |cffffd100Start farming|r, then go gather. Everything you loot is counted.", "")
+		if last then
+			local st = Farm:Stats(last)
+			rows[#rows + 1] = wide(string.format("Last session: %s, %s, worth %s", st.zone or "?", minutes(st.secs), money(st.value)),
+				st.perHour and (money(st.perHour) .. "/h") or "")
+		end
+		return { headers = headers, rows = rows }
+	end
+	local st = Farm:Stats(s, now)
+	rows[#rows + 1] = wide(string.format("Farming in %s for %s", st.zone or "?", minutes(st.secs)), "")
+	rows[#rows + 1] = wide("Loot worth (AH after cut, or vendor)", money(st.value - s.coin))
+	if s.coin > 0 then rows[#rows + 1] = wide("Coin looted", money(s.coin)) end
+	rows[#rows + 1] = wide(GOLD:format("Gold per hour"), st.perHour and money(st.perHour) or "after a minute")
+	if st.unpriced > 0 then rows[#rows + 1] = wide(string.format("|cff888888%d items have no price yet (scan the AH)|r", st.unpriced), "") end
+	local items = {}
+	for itemID, qty in pairs(s.items) do
+		local unit, where = Farm:UnitValue(itemID)
+		items[#items + 1] = { item = itemID, qty = qty, unit = unit, where = where, worth = unit and unit * qty or 0 }
+	end
+	table.sort(items, function(a, b) return a.worth > b.worth end)
+	for _, it in ipairs(items) do
+		rows[#rows + 1] = { cells = {
+			name = APG.Items:Name(it.item) .. (it.qty > 1 and (" x" .. it.qty) or ""),
+			strategy = it.where == "ah" and "AH" or it.where == "vendor" and "Vendor" or "?",
+			each = it.unit and money(it.unit) or "?",
+			total = it.unit and money(it.worth) or "?",
+		} }
+	end
+	return { headers = headers, rows = rows }
+end
+
+function Panel:GatherWorth()
+	local rows = {}
+	for _, r in ipairs(APG.Farm:WorthFarming()) do
+		rows[#rows + 1] = { cells = {
+			name = APG.Items:Name(r.item),
+			strategy = r.profession == "Your farming" and "You looted" or (r.profession .. " " .. (r.skill or "")),
+			each = r.price and money(r.price) or "-",
+			total = r.listed and tostring(r.listed) or "-",
+			profit = r.vendor and money(r.vendor) or "-",
+			confidence = r.canGather and "Yes" or "No",
+		}, color = not r.canGather and "dim" or nil }
+	end
+	if #rows == 0 then rows[1] = wide("No gathering data yet.", "") end
+	return { headers = { name = "Item", strategy = "Gathered by", each = "AH price", total = "Listed", profit = "Vendor", confidence = "You?" }, rows = rows }
+end
+
+function Panel:GatherRawCraft()
+	local rows = {}
+	for _, r in ipairs(APG.Farm:RawOrCraft()) do
+		rows[#rows + 1] = { cells = {
+			name = APG.Items:Name(r.item),
+			strategy = APG.Items:Name(r.product),
+			each = money(r.raw),
+			total = money(r.crafted),
+			profit = money(r.gain),
+			confidence = r.gain > 0 and "Craft" or "Raw",
+		}, color = r.gain > 0 and "good" or nil }
+	end
+	if #rows == 0 then
+		rows[1] = wide("Nothing to compare yet: needs prices (scan the AH) and recipes", "")
+		rows[2] = wide("you know that use something you gather (open your profession windows).", "")
+	end
+	return { headers = { name = "Material", strategy = "Best craft", each = "Raw each", total = "Crafted", profit = "Gain each", confidence = "Do" }, rows = rows }
+end
+
+function Panel:GatherHistory()
+	local Farm = APG.Farm
+	local rows = { heading("Best zones (gold per hour)") }
+	local zones = Farm:Zones()
+	for i = 1, math.min(5, #zones) do
+		local z = zones[i]
+		rows[#rows + 1] = { cells = { name = z.zone, each = money(z.value), total = minutes(z.secs),
+			profit = money(z.perHour), confidence = tostring(z.sessions) } }
+	end
+	if #zones == 0 then rows[#rows + 1] = wide("   None yet: finish a farming session.", "") end
+	rows[#rows + 1] = heading("Recent sessions")
+	local sessions = Farm:Data().sessions
+	for i = #sessions, math.max(1, #sessions - 7), -1 do
+		local st = Farm:Stats(sessions[i])
+		local when = ""
+		if type(date) == "function" then
+			local ok, d = pcall(date, "%a %H:%M", sessions[i].start)
+			when = ok and (d .. "  ") or ""
+		end
+		rows[#rows + 1] = { cells = { name = when .. (st.zone or "?"), each = money(st.value), total = minutes(st.secs),
+			profit = st.perHour and money(st.perHour) or "-" } }
+	end
+	return { headers = { name = "Zone", each = "Worth", total = "Time", profit = "Per hour", confidence = "Runs" }, rows = rows }
 end
 
 -- Weekly goal progress: goal, profit over the last 7 days, share (0..1), or nil without a goal.
@@ -608,21 +740,34 @@ function Panel:Build()
 	filter:SetScript("OnLeave", hideTooltip)
 	self.filterButton = filter
 
-	-- Ledger view buttons (where the shopping list button is on other tabs)
+	-- View buttons for the Ledger and Gather tabs (where the shopping list button is on others)
 	self.viewButtons = {}
-	for i, view in ipairs(self.LEDGER_VIEWS) do
-		local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-		b:SetSize(92, 22)
-		b:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12 + (i - 1) * 94, 10)
-		b:SetText(view.label)
-		b:SetScript("OnClick", function()
-			Panel.ledgerView, Panel.offset = view.key, 0
-			Panel:Refresh()
-		end)
-		b:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, view.tip, true) end)
-		b:SetScript("OnLeave", hideTooltip)
-		self.viewButtons[view.key] = b
+	for tabKey, views in pairs(self.VIEWS) do
+		self.viewButtons[tabKey] = {}
+		for i, view in ipairs(views) do
+			local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+			b:SetSize(92, 22)
+			b:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12 + (i - 1) * 94, 10)
+			b:SetText(view.label)
+			b:SetScript("OnClick", function()
+				Panel.view[tabKey], Panel.offset = view.key, 0
+				Panel:Refresh()
+			end)
+			b:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, view.tip, true) end)
+			b:SetScript("OnLeave", hideTooltip)
+			self.viewButtons[tabKey][view.key] = b
+		end
 	end
+
+	-- Start or stop a farming session (Gather tab)
+	local farm = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	farm:SetSize(120, 22)
+	farm:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
+	farm:SetScript("OnClick", function() APG.Farm:Toggle() end)
+	farm:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, { "Farming session",
+		"Start before you go gathering, stop when you're done. The guide adds up your loot and works out your gold per hour. Same as /apg farm." }, true) end)
+	farm:SetScript("OnLeave", hideTooltip)
+	self.farmButton = farm
 
 	self:BuildChart(f)
 
@@ -709,7 +854,7 @@ function Panel:DrawChart(now)
 	end
 end
 
-local COLORS = { red = { 1, 0.3, 0.3 }, warn = { 1, 0.7, 0.3 } }
+local COLORS = { red = { 1, 0.3, 0.3 }, warn = { 1, 0.7, 0.3 }, good = { 0.4, 1, 0.4 }, dim = { 0.55, 0.55, 0.55 } }
 
 function Panel:Refresh()
 	local f = self.frame
@@ -717,8 +862,8 @@ function Panel:Refresh()
 	for key, b in pairs(self.tabs) do
 		if key == self.filter then b:LockHighlight() else b:UnlockHighlight() end
 	end
-	local ledger = self.filter == "ledger"
-	local view = ledger and self:LedgerView() or nil
+	local ledger = self.VIEWS[self.filter] ~= nil -- a tab with views (Ledger, Gather)
+	local view = ledger and self:ViewData() or nil
 	local list = ledger and view.rows or self:List()
 	self.count = #list
 	self.status:SetText(self:Status())
@@ -731,10 +876,16 @@ function Panel:Refresh()
 	self.filterButton:SetShown(craftTab)
 	self.filterButton:SetText(self:CraftFilterLabel())
 	if not craftTab then self:CloseMenu() end
-	for key, b in pairs(self.viewButtons) do
-		b:SetShown(ledger)
-		if key == self.ledgerView then b:LockHighlight() else b:UnlockHighlight() end
+	for tabKey, buttons in pairs(self.viewButtons) do
+		for key, b in pairs(buttons) do
+			b:SetShown(tabKey == self.filter)
+			if key == self.view[tabKey] then b:LockHighlight() else b:UnlockHighlight() end
+		end
 	end
+	local gatherTab = self.filter == "gather"
+	self.farmButton:SetShown(gatherTab)
+	self.farmButton:SetText(APG.Farm:Current() and "Stop farming" or "Start farming")
+	self.footer:SetShown(not gatherTab)
 	local chart = ledger and view.chart
 	self.chart:SetShown(chart and true or false)
 	if chart then self:DrawChart() end
