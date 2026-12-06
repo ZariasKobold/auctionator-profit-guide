@@ -394,28 +394,25 @@ function Panel:GatherSession(now)
 	pair(GOLD:format("Gold per hour"), st.perHour and money(st.perHour) or "after 1 min",
 		st.vendorPerHour and money(st.vendorPerHour) or "")
 	if st.unpriced > 0 then rows[#rows + 1] = wide(string.format("|cff888888%d items have no price yet (scan the AH)|r", st.unpriced), "") end
-	local key, cut = APG.Market:Key(), APG.Market:Cut()
+	rows[#rows + 1] = wide("|cff888888AH (new): too little history to know if it sells. Slow: counted at vendor.|r", "")
 	local items = {}
 	for itemID, qty in pairs(s.items) do
-		local unit, where, vendor
+		local unit, where, note, vendor
 		-- A finished session uses the prices from when it ended (older ones: today's).
 		local p = not live and s.prices and s.prices[itemID]
-		if p then
-			unit, where, vendor = p.unit, p.where, p.vendor
+		if p and p.unit then
+			unit, where, note, vendor = p.unit, p.where, p.note, p.vendor
 		else
-			unit, where = Farm:UnitValue(itemID)
+			unit, where, note = Farm:UnitValue(itemID)
 			vendor = APG.Items:VendorSell(itemID)
 		end
-		-- No sign it sells (2+ days of scans, none gone): the AH price is a hope.
-		local d = where == "ah" and APG.History:Demand(APG.History:Get(key, itemID), now)
-		local slow = d and d.tracked >= 2 and d.sold == 0
-		items[#items + 1] = { item = itemID, qty = qty, unit = unit, where = where, slow = slow,
+		items[#items + 1] = { item = itemID, qty = qty, unit = unit, where = where, note = note,
 			worth = unit and unit * qty or 0, vendorWorth = (vendor or 0) * qty,
 			name = APG.Items:Name(itemID) }
 	end
 	self:SortRows("gather:session", items, {
 		name = function(it) return it.name end,
-		strategy = function(it) return (it.where or "") .. (it.slow and "?" or "") end,
+		strategy = function(it) return (it.where or "") .. (it.note or "") end,
 		each = function(it) return it.unit or 0 end,
 		total = function(it) return it.worth end,
 		profit = function(it) return it.vendorWorth end,
@@ -423,11 +420,12 @@ function Panel:GatherSession(now)
 	for _, it in ipairs(items) do
 		rows[#rows + 1] = { cells = {
 			name = it.name .. (it.qty > 1 and (" x" .. it.qty) or ""),
-			strategy = it.where == "ah" and (it.slow and "AH (slow)" or "AH") or it.where == "vendor" and "Vendor" or "?",
+			strategy = (it.note == "slow" and "Vendor (AH slow)") or (it.where == "ah" and (it.note == "new" and "AH (new)" or "AH"))
+				or (it.where == "vendor" and "Vendor") or "?",
 			each = it.unit and money(it.unit) or "?",
 			total = it.unit and money(it.worth) or "?",
 			profit = it.vendorWorth > 0 and money(it.vendorWorth) or "-",
-		}, itemID = it.item, color = it.slow and "warn" or nil }
+		}, itemID = it.item, color = (it.note == "slow" and "warn") or (it.note == "new" and "dim") or nil }
 	end
 	if #items == 0 then rows[#rows + 1] = wide("No loot recorded.", "") end
 	return { headers = headers, rows = rows, sort = "gather:session" }

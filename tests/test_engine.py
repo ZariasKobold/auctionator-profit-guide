@@ -507,6 +507,22 @@ class JunkTests(EngineTestCase):
         self.assertEqual(snipes[0]["itemID"], 7)
 
 
+class DemandValueTests(EngineTestCase):
+    def test_new_and_slow_items_in_farm_values(self):
+        F, H = self.apg.Farm, self.apg.History
+        key = "Forever Alliance"
+        # Green Boots (item 5, vendor 200c): seen once today -> AH price, but "new".
+        H.Record(H, key, 5, 1000, NOW, None, None, 3)
+        self.assertEqual(tuple(F.UnitValue(F, 5)), (950, "ah", "new"))
+        # Three days later, same 3 listings, none gone -> slow, counted at the vendor price.
+        H.Record(H, key, 5, 1000, NOW + 3 * DAY, None, None, 3)
+        self.lua.execute("time = function() return %d end" % (NOW + 3 * DAY))
+        self.assertEqual(tuple(F.UnitValue(F, 5)), (200, "vendor", "slow"))
+        # One disappears -> it sells: full AH value, no note.
+        H.Record(H, key, 5, 1000, NOW + 3 * DAY + 60, None, None, 2)
+        self.assertEqual(tuple(F.UnitValue(F, 5))[:2], (950, "ah"))
+
+
 class SortTests(EngineTestCase):
     def test_sort_rows_and_header_clicks(self):
         P = self.apg.Panel

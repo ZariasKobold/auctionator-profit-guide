@@ -49,9 +49,9 @@ function Farm:Stop(now)
 	s.value = self:Value(s.items) + s.coin
 	s.prices = {}
 	for itemID in pairs(s.items) do
-		local unit, where = self:UnitValue(itemID)
+		local unit, where, note = self:UnitValue(itemID)
 		local vendor = APG.Items:VendorSell(itemID)
-		if unit or vendor then s.prices[itemID] = { unit = unit, where = where, vendor = vendor } end
+		if unit or vendor then s.prices[itemID] = { unit = unit, where = where, note = note, vendor = vendor } end
 	end
 	f.sessions[#f.sessions + 1] = s
 	while #f.sessions > MAX_SESSIONS do table.remove(f.sessions, 1) end
@@ -87,7 +87,9 @@ function Farm:MainZone(s)
 end
 
 -- What one of an item is worth to you: on the AH after the cut, or to a vendor, whichever
--- is more. Returns copper and "ah" or "vendor", or nil when we have no price.
+-- is more. Returns copper, "ah" or "vendor", and a note ("new": AH price unproven;
+-- "slow": the AH shows no sign of buying it, so it's counted at the vendor price), or nil
+-- when we have no price.
 function Farm:UnitValue(itemID)
 	-- Greys are junk: nobody buys them on the AH, so they're worth what a vendor pays.
 	if APG.Items:IsJunk(itemID) then
@@ -99,7 +101,14 @@ function Farm:UnitValue(itemID)
 	local ah = (e and e.last) or APG.Auctionator:Price(itemID)
 	local net = ah and ah * (1 - APG.Market:Cut()) or nil
 	local vendor = APG.Items:VendorSell(itemID)
-	if net and (not vendor or net >= vendor) then return net, "ah" end
+	-- Does the AH actually buy it? "slow": 2+ days of scans and none gone, so count it at
+	-- the vendor price. "new": under 2 days of scans, so the AH price is unproven.
+	local d = APG.History:Demand(e)
+	local note = (not d or d.tracked < 2) and "new" or (d.sold == 0 and "slow") or nil
+	if net and (not vendor or net >= vendor) then
+		if note == "slow" and vendor then return vendor, "vendor", "slow" end
+		return net, "ah", note
+	end
 	if vendor then return vendor, "vendor" end
 	return nil
 end
