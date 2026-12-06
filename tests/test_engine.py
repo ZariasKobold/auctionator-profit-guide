@@ -29,6 +29,7 @@ ITEMS = {
   [10998] = { "Lesser Astral Essence", 20, 0, 2, 1, 7 },
   [10978] = { "Small Glimmering Shard", 20, 0, 3, 1, 7 },
   [6] = { "Coarse Thread", 20, 2, 1, 1, 7 },
+  [7] = { "Vulture Talon", 20, 81, 0, 1, 15 },
 }
 C_Item.GetItemInfo = function(id)
   local i = ITEMS[id]
@@ -491,6 +492,19 @@ class DemandTests(EngineTestCase):
         self.assertTrue(S.Keep(live, noise))
         noise.minSure = 0.95
         self.assertFalse(S.Keep(live, noise))
+
+
+class JunkTests(EngineTestCase):
+    def test_greys_are_vendor_only(self):
+        self.record(7, [87] * 7)  # a grey listed on the AH above its 81c vendor price
+        unit, where = self.apg.Farm.UnitValue(self.apg.Farm, 7)
+        self.assertEqual((unit, where), (81, "vendor"))
+        ids = [to_py(o)["itemID"] for o in to_py(self.apg.Analyze.Run(self.apg.Analyze, NOW))]
+        self.assertNotIn(7, ids)
+        # Buying a grey below its vendor price is still a snipe (it sells to a vendor).
+        self.apg.Analyze.listings = self.lua.eval("{ { itemID = 7, unit = 20, qty = 10 } }")
+        snipes = [to_py(o) for o in to_py(self.apg.Analyze.Run(self.apg.Analyze, NOW)) if o["strategy"] == "snipe"]
+        self.assertEqual(snipes[0]["itemID"], 7)
 
 
 class SortTests(EngineTestCase):

@@ -64,6 +64,12 @@ function Items:Name(itemID)
 end
 
 -- What a vendor pays for one: the item's sell price, or Auctionator's vendor price cache.
+-- Grey (poor quality) items: junk that only sells to vendors.
+function Items:IsJunk(itemID)
+	local info = self:Get(itemID)
+	return info ~= nil and info.quality == 0
+end
+
 function Items:VendorSell(itemID)
 	local info = self:Get(itemID)
 	if info and info.sellPrice and info.sellPrice > 0 then return info.sellPrice end

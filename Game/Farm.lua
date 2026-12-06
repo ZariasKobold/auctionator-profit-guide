@@ -89,6 +89,12 @@ end
 -- What one of an item is worth to you: on the AH after the cut, or to a vendor, whichever
 -- is more. Returns copper and "ah" or "vendor", or nil when we have no price.
 function Farm:UnitValue(itemID)
+	-- Greys are junk: nobody buys them on the AH, so they're worth what a vendor pays.
+	if APG.Items:IsJunk(itemID) then
+		local vendor = APG.Items:VendorSell(itemID)
+		if vendor then return vendor, "vendor" end
+		return nil
+	end
 	local e = APG.History:Get(APG.Market:Key(), itemID)
 	local ah = (e and e.last) or APG.Auctionator:Price(itemID)
 	local net = ah and ah * (1 - APG.Market:Cut()) or nil
@@ -185,7 +191,7 @@ function Farm:WorthFarming()
 		rows[#rows + 1] = {
 			item = itemID, profession = profession, skill = skill,
 			canGather = (type(have) == "number" and skill and have >= skill) or (profession == "Your farming"),
-			price = (e and e.last) or APG.Auctionator:Price(itemID),
+			price = not APG.Items:IsJunk(itemID) and ((e and e.last) or APG.Auctionator:Price(itemID)) or nil,
 			listed = e and e.qty,
 			vendor = APG.Items:VendorSell(itemID),
 		}

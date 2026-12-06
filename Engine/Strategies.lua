@@ -235,6 +235,13 @@ end
 -- All finders together, best first
 ------------------------------------------------------------------------------
 
+-- Grey (poor quality) items only sell to vendors, so they're never an AH opportunity.
+local function isJunk(ctx, itemID)
+	local info = ctx.item and ctx.item(itemID)
+	return info ~= nil and info.quality == 0
+end
+Strategies.IsJunk = isJunk
+
 -- Marks whether an opportunity that sells on the AH shows signs of selling:
 -- o.sold (units gone from the AH this week), o.dead (tracked 2+ days, none gone).
 local function demand(ctx, o)
@@ -265,7 +272,8 @@ function Strategies:FindAll(ctx, only)
 			if ok then
 				for _, o in ipairs(found) do
 					demand(ctx, o)
-					if o.profit >= minProfit and keep(o, noise) then all[#all + 1] = o end
+					local junk = o.sellWhere ~= "vendor" and isJunk(ctx, o.itemID)
+					if not junk and o.profit >= minProfit and keep(o, noise) then all[#all + 1] = o end
 				end
 			elseif APG.Print then
 				APG:Print("%s finder failed: %s", name, tostring(found))
