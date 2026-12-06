@@ -1,9 +1,10 @@
 -- Auctionator Profit Guide
--- Core: namespace, saved variables, the /apg command, and secret-value helpers.
+-- Core: namespace, saved variables, settings, the /apg command, and shared helpers.
 
 -- Globals this addon creates, on purpose (everything else lives on the namespace APG):
 --   AuctionatorProfitGuideDB                       saved variables
 --   SLASH_AUCTIONATORPROFITGUIDE1/2, SlashCmdList  the /apg command
+--   AuctionatorProfitGuideFrame                    the Profit panel (named so Escape closes it)
 
 local ADDON, APG = ...
 
@@ -35,36 +36,131 @@ function APG:Readable(value)
 	return value
 end
 
--- Slash subcommands: modules add APG.commands[name] = function(rest) ... end
+-- A readable number, or nil.
+function APG:Number(value)
+	value = self:Readable(value)
+	return type(value) == "number" and value or nil
+end
+
+function APG:Now()
+	return time and time() or 0
+end
+
+-- 123456 -> "12g 34s 56c". Negative amounts get a minus sign.
+function APG:Money(copper)
+	copper = math.floor((copper or 0) + 0.5)
+	local sign = copper < 0 and "-" or ""
+	copper = math.abs(copper)
+	local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+	local parts = {}
+	if g > 0 then parts[#parts + 1] = g .. "g" end
+	if s > 0 or (g > 0 and c > 0) then parts[#parts + 1] = s .. "s" end
+	if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "c" end
+	return sign .. table.concat(parts, " ")
+end
+
+------------------------------------------------------------------------------
+-- Settings
+------------------------------------------------------------------------------
+
+APG.DEFAULTS = {
+	-- The auction house's cut of each sale. Guides say 5% at faction houses and 15% at the
+	-- neutral one; the probe measures it from sale invoices. Change with /apg cut.
+	cut = { faction = 0.05, neutral = 0.15 },
+	deposit = 0,             -- deposit per listing, in copper (reportedly 1 copper on Forever)
+	minProfit = 100,         -- hide opportunities worth less than this, in copper
+	underpriced = 0.30,      -- "underpriced" = at least this far below the 7-day median
+	historyDays = 30,        -- days of price history to keep
+}
+
+local function applyDefaults(target, defaults)
+	for k, v in pairs(defaults) do
+		if type(v) == "table" then
+			if type(target[k]) ~= "table" then target[k] = {} end
+			applyDefaults(target[k], v)
+		elseif target[k] == nil then
+			target[k] = v
+		end
+	end
+end
+
+function APG:Setting(key)
+	local s = self.db and self.db.settings
+	if s and s[key] ~= nil then return s[key] end
+	return self.DEFAULTS[key]
+end
+
+------------------------------------------------------------------------------
+-- Slash commands: modules add APG.commands[name] = { run = fn(rest), help = "..." }
+------------------------------------------------------------------------------
+
 APG.commands = {}
+APG.commandOrder = {}
+
+function APG:AddCommand(name, help, run)
+	self.commands[name] = { run = run, help = help }
+	table.insert(self.commandOrder, name)
+end
 
 local function showHelp()
 	APG:Print("v%s commands:", APG.version)
-	print("  /apg probe            run the probe and show what it has found")
-	print("  /apg probe <section>  show one section in full")
-	print("  /apg probe reset      clear the probe's results")
+	print("  /apg                  open or close the Profit panel")
+	for _, name in ipairs(APG.commandOrder) do
+		print(string.format("  /apg %-16s %s", name, APG.commands[name].help))
+	end
 end
 
 SLASH_AUCTIONATORPROFITGUIDE1 = "/apg"
 SLASH_AUCTIONATORPROFITGUIDE2 = "/profitguide"
 SlashCmdList.AUCTIONATORPROFITGUIDE = function(input)
+	if not APG.db then return end
 	local cmd, rest = (input or ""):match("^%s*(%S*)%s*(.-)%s*$")
 	cmd = (cmd or ""):lower()
-	local handler = APG.commands[cmd]
-	if handler then handler(rest) else showHelp() end
+	if cmd == "" and APG.Panel then
+		APG.Panel:Toggle()
+		return
+	end
+	local entry = APG.commands[cmd]
+	if entry then entry.run(rest) else showHelp() end
 end
 
--- Saved variables, ready from ADDON_LOADED on.
+APG:AddCommand("cut", "faction|neutral <percent>: set the AH cut", function(rest)
+	local house, pct = rest:match("^(%a+)%s+([%d%.]+)")
+	pct = tonumber(pct)
+	if (house == "faction" or house == "neutral") and pct and pct >= 0 and pct < 100 then
+		APG.db.settings.cut[house] = pct / 100
+		APG:Print("%s AH cut set to %s%%.", house, pct)
+	else
+		APG:Print("cut: faction %s%%, neutral %s%%. Change with /apg cut neutral 15",
+			APG:Setting("cut").faction * 100, APG:Setting("cut").neutral * 100)
+	end
+end)
+
+APG:AddCommand("minprofit", "<copper>: hide smaller opportunities", function(rest)
+	local n = tonumber(rest)
+	if n and n >= 0 then APG.db.settings.minProfit = n end
+	APG:Print("showing opportunities worth at least %s.", APG:Money(APG:Setting("minProfit")))
+end)
+
+------------------------------------------------------------------------------
+-- Loading: modules add functions to APG.onLoad; they run once saved variables are ready.
+------------------------------------------------------------------------------
+
+APG.onLoad = {}
+
 local frame = CreateFrame("Frame")
 local handlers = {}
 
 function handlers.ADDON_LOADED(name)
 	if name ~= ADDON then return end
 	AuctionatorProfitGuideDB = AuctionatorProfitGuideDB or {}
-	APG.db = AuctionatorProfitGuideDB
-	APG.db.probe = APG.db.probe or {}
+	local db = AuctionatorProfitGuideDB
+	db.settings = db.settings or {}
+	applyDefaults(db.settings, APG.DEFAULTS)
+	db.probe = db.probe or {}
+	APG.db = db
 	frame:UnregisterEvent("ADDON_LOADED")
-	if APG.OnLoaded then APG:OnLoaded() end
+	for _, fn in ipairs(APG.onLoad) do fn() end
 end
 
 frame:RegisterEvent("ADDON_LOADED")

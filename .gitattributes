@@ -7,3 +7,4 @@ CLAUDE.md export-ignore
 .gitattributes export-ignore
 .gitignore export-ignore
 DESIGN.md export-ignore
+tools/ export-ignore

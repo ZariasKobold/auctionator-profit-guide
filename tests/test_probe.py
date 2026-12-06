@@ -28,17 +28,33 @@ SECRET = newproxy(true)
 issecretvalue = function(v) return v == SECRET end
 UNKNOWN_EVENTS = { AUCTION_ITEM_LIST_UPDATE = true, AUCTION_OWNED_LIST_UPDATE = true, CRAFT_SHOW = true }
 FRAMES = {}
-CreateFrame = function()
-  local f = { events = {}, scripts = {} }
-  function f:RegisterEvent(e)
-    if UNKNOWN_EVENTS[e] then error('Attempt to register unknown event "' .. e .. '"') end
-    self.events[e] = true
-  end
-  function f:UnregisterEvent(e) self.events[e] = nil end
-  function f:SetScript(k, fn) self.scripts[k] = fn end
+local noop = function() end
+local inertMT = { __index = function() return noop end }
+local function inert() return setmetatable({}, inertMT) end
+local Frame = {}
+function Frame:RegisterEvent(e)
+  if UNKNOWN_EVENTS[e] then error('Attempt to register unknown event "' .. e .. '"') end
+  self.events[e] = true
+end
+function Frame:UnregisterEvent(e) self.events[e] = nil end
+function Frame:SetScript(k, fn) self.scripts[k] = fn end
+function Frame:Show() self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end
+function Frame:Hide() self.shown = false end
+function Frame:IsShown() return self.shown end
+function Frame:SetShown(v) if v then self:Show() else self:Hide() end end
+function Frame:CreateFontString() return inert() end
+function Frame:CreateTexture() return inert() end
+local frameMT = { __index = function(_, k) return Frame[k] or noop end }
+CreateFrame = function(_, name)
+  local f = setmetatable({ events = {}, scripts = {}, shown = true }, frameMT)
   FRAMES[#FRAMES + 1] = f
+  if name then _G[name] = f end
   return f
 end
+UIParent = inert()
+GameTooltip = inert()
+UISpecialFrames = {}
+C_Timer = { After = function(_, fn) fn() end }
 FIRE = function(e, ...)
   for _, f in ipairs(FRAMES) do
     if f.events[e] and f.scripts.OnEvent then f.scripts.OnEvent(f, e, ...) end
@@ -107,7 +123,7 @@ def load(extra: str = ""):
     before = set(lua.globals().keys())
     ns = lua.table()
     for rel in toc_files():
-        code = (ADDON_DIR / rel).read_text(encoding="utf-8")
+        code = (ADDON_DIR / rel.replace("\\", "/")).read_text(encoding="utf-8")
         lua.eval("function(s, n) return assert(loadstring(s, '@' .. n)) end")(code, rel)(ADDON, ns)
     created = set(lua.globals().keys()) - before
     return lua, ns, created
@@ -140,7 +156,7 @@ class ProbeTests(unittest.TestCase):
     def test_tocs_match_and_list_real_files(self):
         self.assertEqual(toc_files(TOC), toc_files(FALLBACK_TOC))
         for rel in toc_files():
-            self.assertTrue((ADDON_DIR / rel).exists(), rel)
+            self.assertTrue((ADDON_DIR / rel.replace("\\", "/")).exists(), rel)
         main, fallback = toc_meta(TOC), toc_meta(FALLBACK_TOC)
         self.assertEqual(main["Interface"], "16001")
         self.assertEqual(main["Version"], fallback["Version"])
@@ -152,7 +168,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_lua51_only(self):
         for rel in toc_files():
-            code = (ADDON_DIR / rel).read_text(encoding="utf-8")
+            code = (ADDON_DIR / rel.replace("\\", "/")).read_text(encoding="utf-8")
             code = re.sub(r"--.*", "", code)
             for bad in (r"\brequire\s*\(", r"\bio\.", r"\bos\.", r"\bgoto\b", r"[^~=<>]~[^=]", r"<<|>>"):
                 self.assertIsNone(re.search(bad, code), f"{rel} uses {bad}")

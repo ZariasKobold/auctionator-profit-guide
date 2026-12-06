@@ -490,8 +490,7 @@ function Probe:Show(name)
 	for _, line in ipairs(s.lines) do printLong(line) end
 end
 
-APG.commands.probe = function(rest)
-	if not APG.db then return end
+APG:AddCommand("probe", "[section|reset]: check what Forever lets addons read", function(rest)
 	rest = (rest or ""):match("^(%S*)") or ""
 	if rest == "reset" then
 		wipe(APG.db.probe)
@@ -503,8 +502,4 @@ APG.commands.probe = function(rest)
 		capture("CaptureValues")
 		Probe:Summary()
 	end
-end
-
-function APG:OnLoaded()
-	self:Print("v%s loaded. This build is a probe: type /apg probe to start.", self.version)
-end
+end)

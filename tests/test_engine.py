@@ -1,0 +1,382 @@
+"""Tests for the profit engine, game adapters, panel, and data build.
+
+Run from the addon folder:  python -m unittest discover tests
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+from test_probe import ADDON, ADDON_DIR, load, to_py
+
+sys.path.insert(0, str(ADDON_DIR / "tools"))
+import build_data  # noqa: E402
+
+DAY = 86400
+NOW = 100 * DAY + 3600  # day 100, 1 a.m.
+
+# Items used in the tests: stack sizes, vendor sell prices, quality, item level, class.
+ITEMS = r"""
+ITEMS = {
+  [1] = { "Linen Cloth", 20, 13, 1, 5, 7 },
+  [2] = { "Copper Ore", 20, 5, 1, 10, 7 },
+  [3] = { "Copper Bar", 20, 10, 1, 10, 7 },
+  [4] = { "Green Sword", 1, 300, 2, 22, 2 },
+  [5] = { "Green Boots", 1, 200, 2, 22, 4 },
+  [10940] = { "Strange Dust", 20, 0, 1, 1, 7 },
+  [10998] = { "Lesser Astral Essence", 20, 0, 2, 1, 7 },
+  [10978] = { "Small Glimmering Shard", 20, 0, 3, 1, 7 },
+  [6] = { "Coarse Thread", 20, 2, 1, 1, 7 },
+}
+C_Item.GetItemInfo = function(id)
+  local i = ITEMS[id]
+  if not i then return nil end
+  return i[1], "|cffffffff|Hitem:" .. id .. "::::::::|h[" .. i[1] .. "]|h|r", i[4], i[5], 0, "", "", i[2], "", 0, i[3], i[6]
+end
+"""
+
+
+class EngineTestCase(unittest.TestCase):
+    def setUp(self):
+        self.lua, self.apg, _ = load(ITEMS)
+        self.lua.globals().FIRE("ADDON_LOADED", ADDON)
+        self.db = self.apg.db
+
+    def run_lua(self, code, *args):
+        return self.lua.eval("function(APG, ...) " + code + " end")(self.apg, *args)
+
+    def record(self, item, prices, key="Forever Alliance", second=None, low_qty=1, qty=10):
+        """Records one price per day, ending today (day 100)."""
+        for i, price in enumerate(prices):
+            day = 100 - (len(prices) - 1 - i)
+            self.apg.History.Record(self.apg.History, key, item, price, day * DAY + 3600, second, low_qty, qty)
+
+    def ctx(self, **extra):
+        c = self.apg.Analyze.Context(self.apg.Analyze, NOW)
+        for k, v in extra.items():
+            c[k] = v
+        return c
+
+
+class CoreTests(EngineTestCase):
+    def test_money(self):
+        m = lambda c: self.apg.Money(self.apg, c)
+        self.assertEqual(m(123456), "12g 34s 56c")
+        self.assertEqual(m(0), "0c")
+        self.assertEqual(m(10000), "1g")
+        self.assertEqual(m(10050), "1g 0s 50c")
+        self.assertEqual(m(-250), "-2s 50c")
+
+    def test_settings_and_cut_command(self):
+        self.assertEqual(self.apg.Market.Cut(self.apg.Market, "neutral"), 0.15)
+        self.lua.globals().SlashCmdList.AUCTIONATORPROFITGUIDE("cut neutral 12")
+        self.assertAlmostEqual(self.apg.Market.Cut(self.apg.Market, "neutral"), 0.12)
+        self.assertEqual(self.apg.Market.Key(self.apg.Market, "faction"), "Forever Alliance")
+        self.assertEqual(self.apg.Market.Key(self.apg.Market, "neutral"), "Forever Neutral")
+
+    def test_neutral_house_detection(self):
+        self.lua.execute('GetZoneText = function() return "Stranglethorn Vale" end; GetSubZoneText = function() return "Booty Bay" end')
+        self.assertEqual(self.apg.Market.DetectHouse(self.apg.Market), "neutral")
+
+
+class HistoryTests(EngineTestCase):
+    def test_median_volatility_prune(self):
+        self.record(1, [100, 120, 80, 110, 90, 100, 105])
+        e = self.apg.History.Get(self.apg.History, "Forever Alliance", 1)
+        H = self.apg.History
+        self.assertEqual(H.Median(H, e, 7, NOW), 100)
+        self.assertEqual(H.DaysSeen(H, e, 3, NOW), 3)
+        self.assertLess(H.Volatility(H, e, 7, NOW), 0.2)
+        self.assertEqual(e.last, 105)
+        # Keeps the lowest price of the day.
+        H.Record(H, "Forever Alliance", 1, 95, NOW)
+        H.Record(H, "Forever Alliance", 1, 99, NOW)
+        self.assertEqual(e.days[100], 95)
+        self.db.settings.historyDays = 2
+        H.Prune(H, NOW)
+        self.assertEqual(sorted(to_py(e.days).keys()), [99, 100])
+
+    def test_sell_price(self):
+        P = self.apg.Profit
+        self.record(1, [100] * 7, second=150)
+        e = self.apg.History.Get(self.apg.History, "Forever Alliance", 1)
+        # Buying the cheapest: the floor becomes the next listing, but never above the median.
+        price, basis = P.SellPrice(P, e, NOW, True)
+        self.assertEqual((price, basis), (100, "7-day median"))
+        e.second = 90
+        self.assertEqual(P.SellPrice(P, e, NOW, True), (90, "next listing"))
+        self.assertAlmostEqual(P.Net(P, 100, 10, 0.05), 950)
+
+    def test_confidence(self):
+        P = self.apg.Profit
+        self.record(1, [100] * 7)
+        e = self.apg.History.Get(self.apg.History, "Forever Alliance", 1)
+        score, reasons = P.Confidence(P, e, NOW)
+        self.assertEqual(score, 1)
+        score, reasons = P.Confidence(P, e, NOW + 2 * DAY, 0.2)
+        self.assertLess(score, 0.5)
+        self.assertIn("only 20% of your listings sold", to_py(reasons))
+
+
+class StrategyTests(EngineTestCase):
+    def find(self, name, **extra):
+        S = self.apg.Strategies
+        return [to_py(o) for o in to_py(S[name](self.ctx(**extra)))]
+
+    def test_snipe(self):
+        listings = self.lua.eval("{ { itemID = 4, unit = 100, qty = 1 }, { itemID = 4, unit = 150, qty = 1 }, { itemID = 1, unit = 20, qty = 5 } }")
+        found = self.find("snipe", listings=listings)
+        self.assertEqual(len(found), 1)
+        o = found[0]
+        self.assertEqual((o["itemID"], o["qty"], o["cost"], o["revenue"], o["profit"]), (4, 2, 250, 600, 350))
+
+    def test_underpriced(self):
+        self.record(3, [1000] * 6 + [500], second=950, low_qty=4)
+        found = self.find("underpriced")
+        self.assertEqual(len(found), 1)
+        o = found[0]
+        self.assertEqual(o["qty"], 4)
+        self.assertEqual(o["sellUnit"], 950)
+        self.assertAlmostEqual(o["profit"], 950 * 4 * 0.95 - 2000)
+
+    def test_vendor_flip_uses_learned_vendor(self):
+        self.db.vendors = self.lua.eval("{ [6] = { price = 10, per = 1, vendor = 'Bob', zone = 'Goldshire' } }")
+        self.record(6, [60] * 7)
+        found = self.find("vendorFlip")
+        o = found[0]
+        self.assertEqual(o["qty"], 20)
+        self.assertAlmostEqual(o["profit"], 60 * 20 * 0.95 - 200)
+        self.assertIn("Bob (Goldshire)", o["action"])
+
+    def test_craft(self):
+        self.db.recipes = self.lua.eval("""{ [100] = { id = 100, name = 'Smelt Copper', profession = 'Mining',
+            reagents = { { item = 2, count = 1 } }, creates = { item = 3, min = 1, max = 1 } } }""")
+        self.record(2, [50] * 7)
+        self.record(3, [200] * 7)
+        o = self.find("craft")[0]
+        self.assertEqual(o["cost"], 50)
+        self.assertAlmostEqual(o["profit"], 200 * 0.95 - 50)
+        # Only recipes you know, once any are known.
+        self.db.known = self.lua.eval("{ [999] = true }")
+        self.assertEqual(self.find("craft"), [])
+
+    def test_disenchant(self):
+        self.record(5, [100] * 7)          # boots, ilvl 22
+        self.record(10940, [100] * 7)      # strange dust
+        self.record(10998, [500] * 7)      # lesser astral essence
+        self.record(10978, [300] * 7)      # small glimmering shard
+        o = self.find("disenchant")[0]
+        expected = 0.75 * 5 * 100 + 0.15 * 1.5 * 500 + 0.10 * 1 * 300
+        self.assertAlmostEqual(o["sellUnit"], expected)
+        self.assertAlmostEqual(o["profit"], expected * 0.95 - 100)
+
+    def test_disenchant_weapons_swap_dust_and_essence(self):
+        D = self.apg.Disenchant
+        sword = self.lua.eval("{ quality = 2, ilvl = 22, classID = 2 }")
+        chances = {r["item"]: r["chance"] for r in to_py(D.Results(D, sword))}
+        self.assertEqual(chances[10940], 0.20)
+        self.assertEqual(chances[10998], 0.75)
+        self.assertIsNone(D.Value(D, sword, lambda item: None))
+
+    def test_faction_gap(self):
+        self.record(1, [100] * 7)
+        self.record(1, [400] * 7, key="Forever Neutral")
+        o = self.find("factionGap")[0]
+        self.assertAlmostEqual(o["profit"], 400 * 0.85 - 100)
+        self.assertEqual(o["sellWhere"], "neutral")
+
+    def test_find_all_sorted_and_filtered(self):
+        listings = self.lua.eval("{ { itemID = 4, unit = 100, qty = 1 }, { itemID = 5, unit = 150, qty = 1 } }")
+        S = self.apg.Strategies
+        found = [to_py(o) for o in to_py(S.FindAll(S, self.ctx(listings=listings)))]
+        self.assertEqual([o["itemID"] for o in found], [4])  # boots: 50c profit, under the 1s minimum
+
+
+class PlannerLedgerTests(EngineTestCase):
+    def test_planner_budget_slots_and_one_per_item(self):
+        opps = self.lua.eval("""{
+            { itemID = 1, cost = 100, profit = 100, slots = 1, confidence = 1 },
+            { itemID = 1, cost = 50, profit = 10, slots = 1, confidence = 1 },
+            { itemID = 2, cost = 900, profit = 300, slots = 1, confidence = 1 },
+            { itemID = 3, cost = 200, profit = 100, slots = 2, confidence = 1 },
+        }""")
+        P = self.apg.Planner
+        picks, total = P.Plan(P, opps, 1000, 2)
+        self.assertEqual([p["itemID"] for p in to_py(picks)], [1, 2])  # item 3 needs too many slots
+        self.assertEqual(to_py(total), {"cost": 1000, "profit": 400, "slots": 2})
+        picks, total = P.Plan(P, opps, 1000, None)
+        self.assertEqual(sorted(p["itemID"] for p in to_py(picks)), [1, 3])
+
+    def test_ledger_fifo_untracked_and_speed(self):
+        L = self.apg.Ledger
+        L.Buy(L, 1, 10, 100, "snipe", NOW)
+        L.Buy(L, 1, 10, 300, "underpriced", NOW)
+        L.Sell(L, 1, 15, 600, "ah", NOW)
+        L.Sell(L, 1, 10, 400, "ah", NOW)  # 5 matched, 5 untracked
+        by, total = L.Summary(L, 0)
+        by, total = to_py(by), to_py(total)
+        self.assertAlmostEqual(by["snipe"]["profit"], 400 - 100)
+        self.assertAlmostEqual(by["underpriced"]["profit"], 200 + 200 - 300)
+        self.assertAlmostEqual(total["untracked"], 200)
+        self.assertEqual(total["holding"], 0)
+        L.Listing(L, 1, "sold")
+        self.assertIsNone(L.SellThrough(L, 1))
+        L.Listing(L, 1, "expired")
+        self.assertEqual(L.SellThrough(L, 1), 0.5)
+
+
+class AdapterTests(EngineTestCase):
+    def test_scan_aggregates_and_finds_snipes(self):
+        S = self.apg.Scan
+        agg = self.lua.table()
+        for item, unit, count in [(4, 100, 1), (4, 120, 1), (4, 90, 2), (1, 10, 20), (1, 10, 5)]:
+            S.Add(S, agg, item, None, unit, count)
+        a = to_py(agg[4])
+        self.assertEqual((a["low"], a["lowQty"], a["second"], a["qty"]), (90, 2, 100, 4))
+        self.assertEqual(to_py(agg[1])["lowQty"], 25)
+        S.Finish(S, agg, NOW)
+        e = self.apg.History.Get(self.apg.History, "Forever Alliance", 4)
+        self.assertEqual(e.last, 90)
+        snipes = [to_py(o) for o in to_py(self.apg.opportunities) if o["strategy"] == "snipe"]
+        self.assertEqual(len(snipes), 1)
+        self.assertEqual(snipes[0]["qty"], 4)  # all three sword listings are under 300c
+
+    def test_scan_reads_replicate_listings(self):
+        self.lua.execute("""
+            C_AuctionHouse = {
+              GetNumReplicateItems = function() return 2 end,
+              GetReplicateItemInfo = function(i)
+                return "Green Sword", 0, 1, 2, true, 20, 0, 0, 0, 100 + i, 0, false, nil, "x", "x", 0, 4, true
+              end,
+            }
+        """)
+        self.db.lastScan = None
+        self.apg.Scan.Start(self.apg.Scan)
+        self.assertEqual(self.db.lastScan["items"], 1)
+        self.assertEqual(self.db.names["Green Sword"], 4)
+
+    def test_merchant_learns_and_records_vendor_sales(self):
+        self.lua.execute("""
+            GetMerchantNumItems = function() return 1 end
+            GetMerchantItemID = function() return 6 end
+            GetMerchantItemInfo = function() return "Coarse Thread", 0, 10, 1, -1, true, true, false end
+            BUYBACK = {}
+            GetNumBuybackItems = function() return #BUYBACK end
+            GetBuybackItemInfo = function(i) return "x", 0, BUYBACK[i].price, BUYBACK[i].qty end
+            GetBuybackItemLink = function(i) return "|Hitem:" .. BUYBACK[i].id .. ":|h" end
+        """)
+        self.lua.globals().FIRE("MERCHANT_SHOW")
+        v = to_py(self.db.vendors[6])
+        self.assertEqual((v["price"], v["per"], v["vendor"]), (10, 1, "Vendor Bob"))
+        self.assertNotIn("limited", v)
+        L = self.apg.Ledger
+        L.Buy(L, 4, 1, 100, "snipe", NOW)
+        self.lua.execute("BUYBACK = { { id = 4, price = 300, qty = 1 }, { id = 1, price = 13, qty = 1 } }")
+        self.lua.globals().FIRE("MERCHANT_CLOSED")
+        by, _ = L.Summary(L, 0)
+        self.assertEqual(to_py(by)["snipe"]["profit"], 200)
+        sells = [e for e in to_py(L.Data(L).entries) if e["kind"] == "sell"]
+        self.assertEqual(len(sells), 1)  # the Linen Cloth wasn't bought to flip
+
+    def test_mail_reads_each_invoice_once(self):
+        self.assertEqual(self.apg.Mail.subjectPattern("Auction expired: %s"), "^Auction expired: (.+)$")
+        self.lua.execute("""
+            AUCTION_EXPIRED_MAIL_SUBJECT = "Auction expired: %s"
+            MAILS = {
+              { subject = "Auction successful: Copper Bar", invoice = { "seller", "Copper Bar", "Buyer", 1000, 1000, 10, 50, 0, 0, 0, 5 } },
+              { subject = "Auction expired: Copper Bar" },
+            }
+            GetInboxNumItems = function() return #MAILS end
+            GetInboxHeaderInfo = function(i) return nil, nil, "Auction House", MAILS[i].subject, 0, 0, 29.5 end
+            GetInboxInvoiceInfo = function(i) if MAILS[i].invoice then return unpack(MAILS[i].invoice) end end
+        """)
+        self.apg.Items.Learn(self.apg.Items, "Copper Bar", 3)
+        L = self.apg.Ledger
+        L.Buy(L, 3, 5, 500, "craft", NOW)
+        M = self.apg.Mail
+        self.assertEqual(M.ReadInbox(M, NOW), 2)
+        self.assertEqual(M.ReadInbox(M, NOW + 600), 0)
+        by, _ = L.Summary(L, 0)
+        self.assertEqual(to_py(by)["craft"]["profit"], 950 - 500)
+        self.assertEqual(to_py(L.Data(L).speed[3]), {"sold": 1, "expired": 1})
+
+    def test_professions_modern(self):
+        self.lua.execute("""
+            C_TradeSkillUI = {
+              GetAllRecipeIDs = function() return { 100, 101 } end,
+              GetBaseProfessionInfo = function() return { professionName = "Mining" } end,
+              GetRecipeInfo = function(id) return { name = "Smelt Copper", learned = id == 100 } end,
+              GetRecipeSchematic = function(id)
+                return { outputItemID = 3, quantityMin = 1, quantityMax = 1,
+                  reagentSlotSchematics = { { reagentType = 1, quantityRequired = 1, reagents = { { itemID = 2 } } } } }
+              end,
+            }
+        """)
+        P = self.apg.Professions
+        self.assertEqual(P.Read(P), 1)
+        r = to_py(self.db.recipes[100])
+        self.assertEqual(r["reagents"], [{"item": 2, "count": 1}])
+        self.assertEqual(r["creates"], {"item": 3, "min": 1, "max": 1})
+        self.assertTrue(self.db.known[100])
+
+
+class UITests(EngineTestCase):
+    def test_panel_builds_and_refreshes_every_tab(self):
+        self.lua.execute("time = function() return %d end" % NOW)
+        self.record(3, [1000] * 6 + [500], second=950, low_qty=4)
+        self.apg.Ledger.Buy(self.apg.Ledger, 3, 1, 500, "underpriced", NOW)
+        self.apg.Ledger.Sell(self.apg.Ledger, 3, 1, 900, "ah", NOW)
+        P = self.apg.Panel
+        self.lua.globals().SlashCmdList.AUCTIONATORPROFITGUIDE("")
+        self.assertTrue(P.frame.IsShown(P.frame))
+        for tab in to_py(P.TABS):
+            P.filter = tab["key"]
+            P.Refresh(P)
+        row = to_py(P.RowData(P, self.apg.opportunities[1]))
+        self.assertEqual(row["name"], "Copper Bar x4")
+        self.assertEqual(row["strategy"], "Underpriced")
+        lines = [l["label"] for l in to_py(P.LedgerLines(P, NOW))]
+        self.assertTrue(any("Underpriced" in l for l in lines))
+        self.assertTrue(any("Best item" in l for l in lines))
+
+    def test_tooltip_lines(self):
+        self.lua.execute("time = function() return %d end" % NOW)
+        self.record(1, [100] * 7)
+        lines = [tuple(to_py(l)) for l in to_py(self.apg.Tooltip.Lines(self.apg.Tooltip, 1, NOW))]
+        self.assertIn(("Usual price (7 days)", "1s"), lines)
+        self.assertIn(("Price swings", "steady"), lines)
+
+
+class BuildDataTests(unittest.TestCase):
+    def test_vendors_pick_cheapest_plain_gold(self):
+        data = {"items": {"6": [
+            {"name": "A", "cost": [12], "stack": 1, "stock": -1},
+            {"name": "B", "cost": [100], "stack": 10, "stock": 3},
+            {"name": "C", "cost": [1, 0, [[999, 1]]], "stack": 1},
+            {"name": "D", "cost": "??"},
+        ]}}
+        out, problems = build_data.build_vendors(data)
+        self.assertEqual(out, {6: {"price": 100, "per": 10, "limited": 3, "vendor": "B"}})
+        self.assertEqual(len(problems), 1)
+
+    def test_recipes(self):
+        data = {"skills": {"186": {"profession": "Mining", "recipes": [
+            {"id": 2657, "name": "Smelt Copper", "reagents": [[2770, 1]], "creates": [2840, 1, 1]},
+            {"id": 7418, "name": "Enchant Bracer", "reagents": [[10940, 1]], "creates": None},
+        ]}}}
+        out, problems = build_data.build_recipes(data)
+        self.assertEqual(out, [{"id": 2657, "name": "Smelt Copper", "profession": "Mining",
+                                "reagents": [{"item": 2770, "count": 1}],
+                                "creates": {"item": 2840, "min": 1, "max": 1}}])
+        self.assertEqual(problems, [])
+
+    def test_generated_files_load(self):
+        lua, apg, _ = load()
+        self.assertIsNotNone(apg.Data.Vendors)
+        self.assertIsNotNone(apg.Data.Recipes)
+
+
+if __name__ == "__main__":
+    unittest.main()

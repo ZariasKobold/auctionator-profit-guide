@@ -2,7 +2,7 @@
 
 A plugin for Auctionator on WoW Forever that finds things to buy and resell at a profit, ranks them by real profit after fees, and tracks how your flips actually turn out.
 
-Status: planning (Dec 5, 2026). Nothing built yet.
+Status (Dec 5, 2026): v0.1.0 built and tested against a stand-in for the game; not yet run in game. Built: the probe, the whole engine (history, profit math, confidence, all six finders, ledger, sale speed, planner), the game adapters, the Profit panel, tooltips, and the Wowhead data tooling. Not built: speculation lists, market depth, the Adventure Guide tie-in, and the Wowhead data itself (needs a browser run). The probe still has to confirm the game API assumptions listed in CLAUDE.md.
 
 ## What we know about Forever's market
 
