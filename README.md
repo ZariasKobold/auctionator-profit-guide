@@ -4,7 +4,7 @@ A plugin for [Auctionator](https://www.curseforge.com/wow/addons/auctionator) on
 
 Every purchase is your own click. The addon finds, ranks, and builds Auctionator shopping lists. It never buys anything for you.
 
-## Status: v0.1.0, not yet tested in game
+## Status: v0.1.1, probe passed in game
 
 Everything below is built and covered by tests against a stand-in for the game. Whether Forever's client returns everything it needs is what the **probe** checks (see below). Until that's done, expect some features to show nothing.
 
@@ -37,6 +37,7 @@ Every opportunity shows cost, profit, return on investment, and a **confidence**
 | `/apg ledger` | Your profit by strategy: today, last 7 days, all time |
 | `/apg cut neutral 15` | Set an auction house's cut (defaults: 5% faction, 15% neutral) |
 | `/apg minprofit 500` | Hide opportunities worth less than this many copper |
+| `/apg status` | How many prices have been read so far |
 | `/apg probe` | Check what Forever lets addons read (see below) |
 
 ### The ledger

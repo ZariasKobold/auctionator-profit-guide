@@ -257,6 +257,42 @@ class AdapterTests(EngineTestCase):
         self.assertEqual(self.db.lastScan["items"], 1)
         self.assertEqual(self.db.names["Green Sword"], 4)
 
+    def test_browse_results_become_history_and_snipes(self):
+        # Forever's shape (probe, Dec 5, 2026): {itemKey, minPrice, totalQuantity, containsOwnerItem}
+        self.lua.execute("""
+            C_AuctionHouse = {
+              GetBrowseResults = function()
+                return {
+                  { itemKey = { itemID = 4, itemLevel = 22 }, minPrice = 150, totalQuantity = 2 },
+                  { itemKey = { itemID = 4, itemLevel = 25 }, minPrice = 280, totalQuantity = 1 },
+                  { itemKey = { itemID = 1 }, minPrice = 30, totalQuantity = 19 },
+                  { itemKey = { itemID = 2 }, minPrice = SECRET, totalQuantity = 5 },
+                }
+              end,
+            }
+        """)
+        S = self.apg.Scan
+        S.OnBrowse(S)  # C_Timer runs at once in the stub
+        e = self.apg.History.Get(self.apg.History, "Forever Alliance", 4)
+        self.assertEqual((e.last, e.qty), (150, 3))
+        self.assertIsNone(self.apg.History.Get(self.apg.History, "Forever Alliance", 2))
+        self.assertEqual(self.db.browse["items"], 2)
+        snipes = [to_py(o) for o in to_py(self.apg.opportunities) if o["strategy"] == "snipe"]
+        self.assertEqual([s["itemID"] for s in snipes], [4])  # 150c < 300c vendor price
+
+    def test_market_key_from_auctionator_when_realm_is_blank(self):
+        M = self.apg.Market
+        self.lua.execute("""
+            GetRealmName = function() return "" end
+            AUCTIONATOR_PRICE_DATABASE = { __dbversion = 8, ["PvP Alliance"] = {}, ["PvP Horde"] = {} }
+        """)
+        self.assertEqual(M.Key(M, "faction"), "PvP Alliance")
+        self.assertEqual(M.Key(M, "neutral"), "PvP Neutral")
+        self.lua.execute('AUCTIONATOR_PRICE_DATABASE = { ["PvP Alliance"] = {}, ["Normal Alliance"] = {} }')
+        self.assertEqual(M.Key(M, "faction"), "Forever Alliance")
+        self.lua.execute("AUCTIONATOR_PRICE_DATABASE = nil")
+        self.assertEqual(M.Key(M, "faction"), "Forever Alliance")
+
     def test_merchant_learns_and_records_vendor_sales(self):
         self.lua.execute("""
             GetMerchantNumItems = function() return 1 end

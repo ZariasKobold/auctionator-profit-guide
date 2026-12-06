@@ -108,6 +108,85 @@ function Scan:Start()
 end
 
 ------------------------------------------------------------------------------
+-- Browse results
+------------------------------------------------------------------------------
+-- Every AH search (yours or Auctionator's) returns one row per item: its lowest price and
+-- the total quantity listed. On Forever this is how prices arrive: the probe (Dec 5, 2026)
+-- saw browse results but never the replicate list. Rows are gathered for a moment, since
+-- a search fills in over several events, then saved together.
+
+local BROWSE_WAIT = 2 -- seconds after the last update before saving
+Scan.pending = {}
+
+-- Reads C_AuctionHouse.GetBrowseResults(); returns { [itemID] = { low, qty } }.
+function Scan:ReadBrowse()
+	local out = {}
+	local AH = C_AuctionHouse
+	if not (AH and AH.GetBrowseResults) then return out end
+	local ok, list = pcall(AH.GetBrowseResults)
+	if not ok or APG:IsSecret(list) or type(list) ~= "table" then return out end
+	for _, r in ipairs(list) do
+		local itemKey = type(r) == "table" and APG:Readable(r.itemKey)
+		local itemID = type(itemKey) == "table" and APG:Number(itemKey.itemID)
+		local low, qty = APG:Number(r.minPrice), APG:Number(r.totalQuantity)
+		if itemID and low and low > 0 then
+			-- One item can come back as several rows (item levels); keep the lowest price
+			-- and add up the quantities.
+			local b = out[itemID]
+			if not b then
+				out[itemID] = { low = low, qty = qty or 0 }
+			else
+				b.low = math.min(b.low, low)
+				b.qty = b.qty + (qty or 0)
+			end
+		end
+	end
+	return out
+end
+
+function Scan:OnBrowse()
+	for itemID, b in pairs(self:ReadBrowse()) do self.pending[itemID] = b end
+	if self.waiting then return end
+	self.waiting = true
+	C_Timer.After(BROWSE_WAIT, function()
+		Scan.waiting = false
+		Scan:FinishBrowse()
+	end)
+end
+
+-- Saves gathered browse rows into history, updates vendor snipes, reruns the finders.
+function Scan:FinishBrowse(now)
+	now = now or APG:Now()
+	local pending = self.pending
+	self.pending = {}
+	local key, items = APG.Market:Key(), 0
+	-- Keep snipes for items this search didn't cover; replace the ones it did.
+	local listings = {}
+	for _, l in ipairs(APG.Analyze.listings or {}) do
+		if not pending[l.itemID] then listings[#listings + 1] = l end
+	end
+	for itemID, b in pairs(pending) do
+		APG.History:Record(key, itemID, b.low, now, nil, nil, b.qty)
+		items = items + 1
+		local vendor = APG.Items:VendorSell(itemID)
+		if vendor and b.low < vendor then
+			listings[#listings + 1] = { itemID = itemID, unit = b.low, qty = 1 }
+		end
+	end
+	if items == 0 then return end
+	APG.Analyze.listings = listings
+	local stats = APG.db.browse or { reads = 0, items = 0 }
+	stats.reads, stats.items, stats.last, stats.key = stats.reads + 1, stats.items + items, now, key
+	APG.db.browse = stats
+	local found = APG.Analyze:Run(now)
+	-- Only announce big reads (a scan), not every small search.
+	if items >= 50 then
+		APG:Print("read %d items at the %s AH, %d opportunities.", items, APG.Market.house, #found)
+	end
+	return found
+end
+
+------------------------------------------------------------------------------
 -- Events
 ------------------------------------------------------------------------------
 
@@ -128,6 +207,11 @@ function handlers.REPLICATE_ITEM_LIST_UPDATE()
 	if APG.db then Scan:Start() end
 end
 
+function handlers.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+	if APG.db then Scan:OnBrowse() end
+end
+handlers.AUCTION_HOUSE_BROWSE_RESULTS_ADDED = handlers.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED
+
 for event in pairs(handlers) do pcall(frame.RegisterEvent, frame, event) end
 frame:SetScript("OnEvent", function(_, event, ...)
 	local fn = handlers[event]
@@ -136,8 +220,11 @@ end)
 
 -- When Auctionator's prices change without a full scan (a search, say), refresh the
 -- items we care about most: vendor items and recipe materials and products.
+Scan.dbUpdates = 0
+
 table.insert(APG.onLoad, function()
-	APG.Auctionator:OnUpdate(function()
+	Scan.hooked = APG.Auctionator:OnUpdate(function()
+		Scan.dbUpdates = Scan.dbUpdates + 1
 		local key, now = APG.Market:Key(), APG:Now()
 		local watch = {}
 		for id in pairs(APG.Analyze:VendorItems()) do watch[id] = true end
@@ -153,4 +240,25 @@ table.insert(APG.onLoad, function()
 			end
 		end
 	end)
+end)
+
+-- /apg status: what's been read so far, to check scans are arriving.
+APG:AddCommand("status", "what prices have been read so far", function()
+	local key = APG.Market:Key()
+	local count = 0
+	for _ in pairs((APG.db.history or {})[key] or {}) do count = count + 1 end
+	APG:Print("market %s: price history for %d items.", key, count)
+	local b = APG.db.browse
+	if b then
+		print(string.format("  AH searches read: %d (%d item prices), last %d min ago",
+			b.reads, b.items, math.floor((APG:Now() - b.last) / 60)))
+	else
+		print("  AH searches read: none yet (search or scan at the AH)")
+	end
+	local s = APG.db.lastScan
+	print("  full scan list read: " .. (s and string.format("%d items, %d min ago", s.items,
+		math.floor((APG:Now() - s.time) / 60)) or "never"))
+	print(string.format("  Auctionator price updates this session: %d%s", Scan.dbUpdates,
+		Scan.hooked and "" or " (not hooked)"))
+	print(string.format("  opportunities: %d", #(APG.opportunities or {})))
 end)

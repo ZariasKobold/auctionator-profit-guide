@@ -32,11 +32,12 @@ python -m venv .venv
 - **No automated buying.** The addon finds and ranks; every purchase is the player's click.
 - **Never automate past Wowhead's human verification.**
 - Same coding rules as Adventure Guide Forever: Lua 5.1 only, every file starts `local ADDON, APG = ...`, allowed globals listed at the top of `Core.lua` (a test fails on new ones), guard API returns with `APG:Readable` / `APG:Number` / `APG:IsUsable`, wrap game calls in `pcall`, one event frame per module with a handler table, saved variables only from `ADDON_LOADED` on.
-- Unverified game assumptions (until the probe runs): `GetReplicateItemInfo` return order, `C_MerchantFrame.GetItemInfo` fields, `GetInboxInvoiceInfo` count at position 11, `C_TradeSkillUI` schematic fields, Auctionator v1 function names (`GetAuctionPriceByItemID`, `GetVendorPriceByItemID`, `RegisterForDBUpdate`, `CreateShoppingList`, `ConvertToSearchString`, `MultiSearchExact`, ...). Each is guarded, so a mismatch shows as missing data, not an error.
+- Verified by the probe (Dec 5, 2026, Stormwind): **no secret values** in the AH, merchant, item info, money, mail, or profession APIs. All 21 Auctionator v1 functions we call exist **except `DeleteShoppingList`** (there are `DeleteShoppingListItem`, `AlterShoppingListItem`, `GetShoppingListItems`). `C_MerchantFrame.GetItemInfo` works (no name or ID field; use `GetMerchantItemID`); `GetMerchantItemInfo` and global `GetItemInfo` are missing (use `C_Item.GetItemInfo`). Modern `C_TradeSkillUI` works; the legacy trade skill API is gone. Legacy AH API is gone; browse results look like `{itemKey, minPrice, totalQuantity, containsOwnerItem}`.
+- Still unverified: whether Auctionator's full scan on Forever fills the replicate list (`REPLICATE_ITEM_LIST_UPDATE` never fired in the probe; prices are also read from browse results), `GetReplicateItemInfo` return order, `GetInboxInvoiceInfo` on a real AH invoice (count at position 11), whether `RegisterForDBUpdate` fires, and what `CreateShoppingList` does when the list already exists.
 
 ## Forever market facts
 
-- Rulesets, not realms: each ruleset plus faction is one market (Auctionator's price DB keys look like `PvP Alliance`). Our market key is `GetRealmName() .. " " .. faction`, or `.. " Neutral"`.
+- Rulesets, not realms: each ruleset plus faction is one market (Auctionator's price DB keys look like `PvP Alliance`). `GetRealmName()` returns `""` on Forever, so `Market:Ruleset()` takes the ruleset from Auctionator's price DB key for this faction (`PvP Alliance` → `PvP`). Our market key is ruleset plus faction, or plus `Neutral`.
 - Faction houses take 5%, the neutral house 15% (from guides; the probe measures it from sale invoices).
 - Neutral houses: Booty Bay, Gadgetzan, Everlook (`Market.NEUTRAL_ZONES`, English names).
 - Full scan works, once per 15 minutes.

@@ -38,15 +38,39 @@ function Market:Cut(house)
 	return cuts[house or self.house] or cuts.faction
 end
 
--- The key prices are stored under: ruleset (realm name) plus faction, or plus "Neutral".
+local function faction()
+	local ok, f = pcall(UnitFactionGroup, "player")
+	f = ok and APG:Readable(f)
+	return type(f) == "string" and f ~= "" and f or "Unknown"
+end
+
+-- The ruleset name ("PvP", "Normal"...). Forever's GetRealmName() returns "" (probe, Dec 5,
+-- 2026), so it's read from the key Auctionator stores this faction's prices under
+-- ("PvP Alliance"), when there's exactly one. Otherwise "Forever".
+function Market:Ruleset()
+	local ok, realm = pcall(GetRealmName)
+	realm = ok and APG:Readable(realm)
+	if type(realm) == "string" and realm ~= "" then return realm end
+	local db = AUCTIONATOR_PRICE_DATABASE
+	local found
+	if type(db) == "table" and not APG:IsSecret(db) then
+		local suffix = " " .. faction()
+		for k in pairs(db) do
+			if type(k) == "string" and #k > #suffix and k:sub(-#suffix) == suffix then
+				if found then return "Forever" end -- more than one ruleset: can't tell
+				found = k:sub(1, #k - #suffix)
+			end
+		end
+	end
+	return found or "Forever"
+end
+
+-- The key prices are stored under: ruleset plus faction, or plus "Neutral".
 function Market:Key(house)
 	house = house or self.house
-	local realm = APG:Readable(GetRealmName and GetRealmName())
-	if type(realm) ~= "string" then realm = "Forever" end
-	if house == "neutral" then return realm .. " Neutral" end
-	local faction = APG:Readable(UnitFactionGroup and UnitFactionGroup("player"))
-	if type(faction) ~= "string" then faction = "Unknown" end
-	return realm .. " " .. faction
+	local ruleset = self:Ruleset()
+	if house == "neutral" then return ruleset .. " Neutral" end
+	return ruleset .. " " .. faction()
 end
 
 -- The other house's key, for comparing faction and neutral prices.
