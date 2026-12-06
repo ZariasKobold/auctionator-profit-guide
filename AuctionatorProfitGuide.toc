@@ -2,7 +2,7 @@
 ## Title: Auctionator |cffffd100Profit Guide|r
 ## Notes: Fallback TOC. The game prefers AuctionatorProfitGuide_Forever.toc.
 ## Author: Draconic Designs
-## Version: 0.3.1
+## Version: 0.3.2
 ## X-License: MIT
 ## Dependencies: Auctionator
 ## SavedVariables: AuctionatorProfitGuideDB
@@ -31,4 +31,5 @@ Game\Professions.lua
 Game\Farm.lua
 UI\Panel.lua
 UI\Tooltip.lua
+UI\FarmTracker.lua
 Probe.lua

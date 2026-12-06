@@ -298,9 +298,10 @@ function Farm:Toggle()
 			st.perHour and (" (" .. APG:Money(st.perHour, true) .. " an hour)") or "")
 	else
 		self:Start()
-		APG:Print("farming session started. Go gather; /apg farm again to stop.")
+		APG:Print("farming session started. Go gather; press Stop on the tracker (or /apg farm) when you're done.")
 	end
 	if APG.Panel then APG.Panel:Refresh() end
+	if APG.FarmTracker then APG.FarmTracker:Update() end
 end
 
 APG:AddCommand("farm", "start or stop a farming session (gold per hour)", function() Farm:Toggle() end)
