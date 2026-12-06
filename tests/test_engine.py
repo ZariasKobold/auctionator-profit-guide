@@ -376,9 +376,55 @@ class UITests(EngineTestCase):
         row = to_py(P.RowData(P, self.apg.opportunities[1]))
         self.assertEqual(row["name"], "Copper Bar x4")
         self.assertEqual(row["strategy"], "Underpriced")
-        lines = [l["label"] for l in to_py(P.LedgerLines(P, NOW))]
-        self.assertTrue(any("Underpriced" in l for l in lines))
-        self.assertTrue(any("Best item" in l for l in lines))
+        P.filter = "ledger"
+        for view in to_py(P.LEDGER_VIEWS):
+            P.ledgerView = view["key"]
+            P.Refresh(P)
+        summary = to_py(P.LedgerSummary(P, NOW))
+        profit = to_py(summary["rows"][0]["cells"])
+        self.assertEqual((profit["each"], profit["profit"]), ("4s", "4s"))  # sold for 900 net, bought for 500
+        names = [to_py(r["cells"]).get("name", "") for r in to_py(P.LedgerStrategies(P)["rows"])]
+        self.assertTrue(any("Underpriced" in n for n in names))
+        items = [to_py(r["cells"]).get("name", "") for r in to_py(P.LedgerItems(P)["rows"])]
+        self.assertTrue(any("Best items" in n for n in items))
+        self.assertEqual(P.RowData(P, self.apg.opportunities[1])["total"], "20s")
+
+    def test_ledger_fees_stock_restock_and_goal(self):
+        L, A = self.apg.Ledger, self.apg
+        # A listing posted then expired costs its deposit.
+        L.Posted(L, 3, 1, 25, "faction", NOW - 3600)
+        L.Listing(L, 3, "expired", NOW)
+        _, total = L.Summary(L, 0)
+        self.assertEqual((total["deposit"], total["profit"]), (25, -25))
+        # Two quick profitable sales of item 1 -> restock; a sale's AH cut is a fee by house.
+        for k in range(2):
+            L.Buy(L, 1, 1, 100, "vendorFlip", NOW - 7200)
+            L.Listing(L, 1, "sold", NOW)
+            L.Sell(L, 1, 1, 300, "ah", NOW)
+        L.Fee(L, "cut", 50, 1, "neutral", NOW)
+        _, total = L.Summary(L, 0)
+        self.assertEqual(total["cutBy"]["neutral"], 50)
+        self.assertEqual(total["sales"], 2)
+        self.assertEqual(to_py(L.Data(L)["speedBy"]["vendorFlip"])["sold"], 2)
+        restock = to_py(L.Restock(L, 0))
+        self.assertEqual(restock[0]["item"], 1)
+        self.assertEqual(to_py(L.Daily(L, 7, NOW))[6], 400 - 25)
+        # Stock: held 4 days, worth less than vendor -> vendor it.
+        L.Buy(L, 4, 1, 100, "underpriced", NOW - 4 * DAY)
+        stock = to_py(self.apg.Panel.StockRows(self.apg.Panel, NOW))
+        self.assertEqual(stock[0]["advice"], "Vendor it")
+        self.assertEqual(L.Advice(100, 150, None, 1), "Fresh")
+        self.assertEqual(L.Advice(100, 150, None, 5), "Relist")
+        self.assertEqual(L.Advice(100, 50, None, 5), "Relist (loss)")
+        self.assertEqual(L.Advice(100, None, None, 5), "Hold")
+        # Weekly goal
+        self.assertEqual(A.ParseMoney(A, "12g 50s"), 125000)
+        self.assertEqual(A.ParseMoney(A, "3"), 30000)
+        self.assertIsNone(A.ParseMoney(A, "abc"))
+        self.lua.globals().SlashCmdList.AUCTIONATORPROFITGUIDE("goal 1g")
+        goal = self.apg.Panel.Goal(self.apg.Panel, NOW)
+        self.assertEqual(goal[0], 10000)
+        self.assertEqual(A.Money(A, 1234567, True), "123g 45s")
 
     def test_tooltip_lines(self):
         self.lua.execute("time = function() return %d end" % NOW)

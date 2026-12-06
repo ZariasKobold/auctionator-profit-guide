@@ -47,10 +47,12 @@ function APG:Now()
 end
 
 -- 123456 -> "12g 34s 56c". Negative amounts get a minus sign.
-function APG:Money(copper)
+-- short: drop the copper once there's gold (for tight table columns).
+function APG:Money(copper, short)
 	copper = math.floor((copper or 0) + 0.5)
 	local sign = copper < 0 and "-" or ""
 	copper = math.abs(copper)
+	if short and copper >= 10000 then copper = copper - copper % 100 end
 	local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
 	local parts = {}
 	if g > 0 then parts[#parts + 1] = g .. "g" end
@@ -71,7 +73,25 @@ APG.DEFAULTS = {
 	minProfit = 100,         -- hide opportunities worth less than this, in copper
 	underpriced = 0.30,      -- "underpriced" = at least this far below the 7-day median
 	historyDays = 30,        -- days of price history to keep
+	goal = 0,                -- weekly profit goal in copper (0: none). Set with /apg goal.
 }
+
+-- "12g 50s", "50s", "3g", "120c", or a plain number of gold -> copper (or nil).
+function APG:ParseMoney(text)
+	if type(text) ~= "string" then return nil end
+	text = text:lower():gsub("%s", "")
+	if text == "" then return nil end
+	if text:match("^[%d%.]+$") then return math.floor(tonumber(text) * 10000 + 0.5) end
+	local total, rest = 0, text
+	for amount, unit in text:gmatch("([%d%.]+)([gsc])") do
+		local n = tonumber(amount)
+		if not n then return nil end
+		total = total + n * (unit == "g" and 10000 or unit == "s" and 100 or 1)
+	end
+	rest = rest:gsub("[%d%.]+[gsc]", "")
+	if rest ~= "" then return nil end
+	return math.floor(total + 0.5)
+end
 
 local function applyDefaults(target, defaults)
 	for k, v in pairs(defaults) do
@@ -136,6 +156,17 @@ APG:AddCommand("cut", "faction|neutral <percent>: set the AH cut", function(rest
 	end
 end)
 
+APG:AddCommand("goal", "<gold>: set a weekly profit goal (0 to turn it off)", function(rest)
+	local copper = APG:ParseMoney(rest)
+	if copper then APG.db.settings.goal = copper end
+	local goal = APG:Setting("goal")
+	if goal > 0 then
+		APG:Print("weekly profit goal: %s. Progress is on the ledger's Summary.", APG:Money(goal))
+	else
+		APG:Print("no weekly goal set. Set one with /apg goal 50g")
+	end
+end)
+
 APG:AddCommand("minprofit", "<copper>: hide smaller opportunities", function(rest)
 	local n = tonumber(rest)
 	if n and n >= 0 then APG.db.settings.minProfit = n end
@@ -159,6 +190,7 @@ function handlers.ADDON_LOADED(name)
 	applyDefaults(db.settings, APG.DEFAULTS)
 	db.probe = db.probe or {}
 	APG.db = db
+	APG.session = { start = APG:Now() } -- this play session, for profit per hour
 	frame:UnregisterEvent("ADDON_LOADED")
 	for _, fn in ipairs(APG.onLoad) do fn() end
 end

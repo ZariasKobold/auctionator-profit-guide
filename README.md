@@ -34,7 +34,8 @@ Every opportunity shows cost, profit, return on investment, and a **confidence**
 |---|---|
 | `/apg` | Open or close the Profit panel |
 | `/apg plan` | The best flips for your gold and free bag space |
-| `/apg ledger` | Your profit by strategy: today, last 7 days, all time |
+| `/apg ledger` | Your books: Summary, Strategies, Items, and Stock views |
+| `/apg goal 50g` | Set a weekly profit goal (shown on the ledger's Summary) |
 | `/apg cut neutral 15` | Set an auction house's cut (defaults: 5% faction, 15% neutral) |
 | `/apg minprofit 500` | Hide opportunities worth less than this many copper |
 | `/apg status` | How many prices have been read so far |
@@ -42,7 +43,18 @@ Every opportunity shows cost, profit, return on investment, and a **confidence**
 
 ### The ledger
 
-Purchases are recorded when they were one of the addon's opportunities: AH purchases (from won-auction mail and commodity buys) and vendor-flip buys. Sales come from AH sale mail and from selling flipped items to vendors. Profit is matched oldest-purchase-first, so it lands on the strategy that bought the item. Sold and expired mail also feeds each item's sale speed.
+The Ledger tab works like a shop's books, with four views (buttons along the bottom):
+
+- **Summary:** profit, sales, money taken, margin, and fees (the AH cut plus deposits lost on expired auctions) for today, the last 7 days, and all time. Below that: profit this session and per hour, your stock on hand, a 7-day profit chart, and your weekly goal.
+- **Strategies:** sales, profit, return on investment, average days to sell, and how much of what you list actually sells, per strategy.
+- **Items:** your 5 best and worst items, and a restock list of items that sold quickly at a profit.
+- **Stock:** everything you bought that hasn't sold: what you paid, what it's worth now, how long you've held it, and advice once it's older than 3 days (relist, vendor it, or hold).
+
+Purchases are recorded when they were one of the addon's opportunities: AH purchases (from won-auction mail and commodity buys) and vendor-flip buys. Sales come from AH sale mail and from selling flipped items to vendors. Profit is matched oldest-purchase-first, so it lands on the strategy that bought the item. Listings you post are remembered with their deposit, so an expired auction counts its lost deposit.
+
+### Reading the opportunity columns
+
+Hover over a column header for its meaning. In short: **Each** is the price of one, **Total cost** is what buying the whole amount (the "x4" after the name) costs, **Profit** is what you keep after selling and the AH cut, **ROI** is profit as a share of the total cost, and **Sure** is how much to trust the numbers.
 
 ## The probe
 

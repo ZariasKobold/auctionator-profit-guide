@@ -58,8 +58,11 @@ function Mail:ReadOne(i, now)
 	local recorded = false
 	if kind == "seller" and bid then
 		local itemID = APG.Items:IDFromName(itemName)
+		APG.Ledger:Listing(itemID, "sold", now)
 		APG.Ledger:Sell(itemID or itemName, count or 1, bid - (consignment or 0), "ah", now)
-		APG.Ledger:Listing(itemID, "sold")
+		-- The cut tells us which house sold it: the neutral house takes far more.
+		local house = (consignment and bid > 0 and consignment / bid > 0.1) and "neutral" or "faction"
+		APG.Ledger:Fee("cut", consignment, itemID, house, now)
 		recorded = true
 	elseif kind == "buyer" and bid then
 		local itemID = attachment(i) or APG.Items:IDFromName(itemName)
@@ -72,7 +75,7 @@ function Mail:ReadOne(i, now)
 		local expired = subjectPattern(AUCTION_EXPIRED_MAIL_SUBJECT)
 		local name = expired and subject:match(expired)
 		if name then
-			APG.Ledger:Listing(APG.Items:IDFromName(name), "expired")
+			APG.Ledger:Listing(APG.Items:IDFromName(name), "expired", now)
 			recorded = true
 		end
 	end
@@ -127,7 +130,52 @@ function Mail:OnCommodityPurchase(itemID, qty)
 	lastQuote = nil
 end
 
+------------------------------------------------------------------------------
+-- Posting: remembers each listing and its deposit, so an expired one counts as a fee.
+-- Auctionator posts through the same C_AuctionHouse calls.
+------------------------------------------------------------------------------
+
+local function locationItemID(location)
+	if not (C_Item and C_Item.GetItemID) then return nil end
+	local ok, id = pcall(C_Item.GetItemID, location)
+	return ok and APG:Number(id) or nil
+end
+
+local function deposit(fn, ...)
+	if type(fn) ~= "function" then return 0 end
+	local ok, d = pcall(fn, ...)
+	return ok and APG:Number(d) or 0
+end
+
+function Mail:OnPostCommodity(location, duration, qty)
+	local itemID = locationItemID(location)
+	qty = APG:Number(qty) or 1
+	if not itemID then return end
+	local d = deposit(C_AuctionHouse.CalculateCommodityDeposit, itemID, duration, qty)
+	APG.Ledger:Posted(itemID, qty, d, APG.Market.house)
+end
+
+function Mail:OnPostItem(location, duration, qty)
+	local itemID = locationItemID(location)
+	qty = APG:Number(qty) or 1
+	if not itemID then return end
+	local d = deposit(C_AuctionHouse.CalculateItemDeposit, location, duration, qty)
+	APG.Ledger:Posted(itemID, qty, d, APG.Market.house)
+end
+
 table.insert(APG.onLoad, function()
+	if type(hooksecurefunc) == "function" and C_AuctionHouse then
+		if type(C_AuctionHouse.PostCommodity) == "function" then
+			hooksecurefunc(C_AuctionHouse, "PostCommodity", function(...)
+				if APG.db then pcall(Mail.OnPostCommodity, Mail, ...) end
+			end)
+		end
+		if type(C_AuctionHouse.PostItem) == "function" then
+			hooksecurefunc(C_AuctionHouse, "PostItem", function(...)
+				if APG.db then pcall(Mail.OnPostItem, Mail, ...) end
+			end)
+		end
+	end
 	if type(hooksecurefunc) == "function" and C_AuctionHouse and type(C_AuctionHouse.ConfirmCommoditiesPurchase) == "function" then
 		hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, qty)
 			if APG.db then Mail:OnCommodityPurchase(itemID, qty) end

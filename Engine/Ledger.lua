@@ -1,10 +1,13 @@
 -- Auctionator Profit Guide
 -- Ledger: what you bought and sold, profit per strategy, and how often things sell.
---   db.ledger.entries  list of { t, kind = "buy"|"sell", item, qty, copper, cost, strategy, where }
---                      copper is what was paid (buy) or received after fees (sell);
---                      cost is a sale's purchase cost, when we saw the purchase
---   db.ledger.lots     [itemID] = list of { qty, unit, strategy }: bought and not yet sold
+--   db.ledger.entries  list of { t, kind = "buy"|"sell"|"fee", item, qty, copper, cost, strategy, where, held }
+--                      copper is what was paid (buy), received after the AH cut (sell), or
+--                      lost to fees (fee: fee = "cut"|"deposit", house); cost is a sale's
+--                      purchase cost, when we saw the purchase; held is seconds from buy to sale
+--   db.ledger.lots     [itemID] = list of { qty, unit, strategy, t }: bought and not yet sold
 --   db.ledger.speed    [itemID] = { sold = n, expired = n }: your own AH listings
+--   db.ledger.speedBy  [strategy] = { sold = n, expired = n }: the same, per strategy
+--   db.ledger.posted   [itemID] = list of { t, qty, deposit, house }: your listings still up
 -- Sales use the oldest purchase first, so profit lands on the strategy that bought it.
 
 local ADDON, APG = ...
@@ -17,8 +20,11 @@ local MAX_ENTRIES = 3000
 function Ledger:Data()
 	local l = APG.db.ledger
 	if not l then
-		l = { entries = {}, lots = {}, speed = {} }
+		l = {}
 		APG.db.ledger = l
+	end
+	for _, key in ipairs({ "entries", "lots", "speed", "speedBy", "posted" }) do
+		l[key] = l[key] or {}
 	end
 	return l
 end
@@ -36,8 +42,9 @@ function Ledger:Buy(itemID, qty, total, strategy, now)
 	strategy = strategy or "other"
 	local lots = self:Data().lots
 	lots[itemID] = lots[itemID] or {}
-	table.insert(lots[itemID], { qty = qty, unit = total / qty, strategy = strategy })
-	return add({ t = now or APG:Now(), kind = "buy", item = itemID, qty = qty, copper = total, strategy = strategy })
+	now = now or APG:Now()
+	table.insert(lots[itemID], { qty = qty, unit = total / qty, strategy = strategy, t = now })
+	return add({ t = now, kind = "buy", item = itemID, qty = qty, copper = total, strategy = strategy })
 end
 
 -- A sale: received `net` copper (after fees) for `qty` of itemID. where: "ah" or "vendor".
@@ -51,7 +58,7 @@ function Ledger:Sell(itemID, qty, net, where, now)
 		local lot = lots[1]
 		local take = math.min(left, lot.qty)
 		out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = take, copper = unitNet * take,
-			cost = lot.unit * take, strategy = lot.strategy, where = where })
+			cost = lot.unit * take, strategy = lot.strategy, where = where, held = lot.t and now - lot.t })
 		lot.qty = lot.qty - take
 		left = left - take
 		if lot.qty <= 0 then table.remove(lots, 1) end
@@ -64,13 +71,39 @@ function Ledger:Sell(itemID, qty, net, where, now)
 	return out
 end
 
--- Your AH listing sold or expired: feeds sale speed.
-function Ledger:Listing(itemID, outcome)
+-- Money lost to the AH: its cut of a sale, or a deposit kept when a listing expired.
+function Ledger:Fee(fee, copper, itemID, house, now)
+	if type(copper) ~= "number" or copper <= 0 then return end
+	return add({ t = now or APG:Now(), kind = "fee", fee = fee, copper = copper, item = itemID, house = house })
+end
+
+-- You put an item up on the AH (deposit in copper, if known).
+function Ledger:Posted(itemID, qty, deposit, house, now)
 	if type(itemID) ~= "number" then return end
-	local speed = self:Data().speed
-	local s = speed[itemID] or { sold = 0, expired = 0 }
-	speed[itemID] = s
-	if outcome == "sold" then s.sold = s.sold + 1 else s.expired = s.expired + 1 end
+	local posted = self:Data().posted
+	local list = posted[itemID] or {}
+	posted[itemID] = list
+	list[#list + 1] = { t = now or APG:Now(), qty = qty or 1, deposit = deposit or 0, house = house }
+	while #list > 50 do table.remove(list, 1) end
+end
+
+-- Your AH listing sold or expired: feeds sale speed, and an expiry costs the deposit.
+-- Call before Sell, so the strategy of the item's oldest purchase is still known.
+function Ledger:Listing(itemID, outcome, now)
+	if type(itemID) ~= "number" then return end
+	local data = self:Data()
+	local s = data.speed[itemID] or { sold = 0, expired = 0 }
+	data.speed[itemID] = s
+	local lots = data.lots[itemID]
+	local strategy = lots and lots[1] and lots[1].strategy or "untracked"
+	local b = data.speedBy[strategy] or { sold = 0, expired = 0 }
+	data.speedBy[strategy] = b
+	local key = outcome == "sold" and "sold" or "expired"
+	s[key], b[key] = s[key] + 1, b[key] + 1
+	local posted = data.posted[itemID]
+	local p = posted and table.remove(posted, 1)
+	if posted and not posted[1] then data.posted[itemID] = nil end
+	if key == "expired" and p then self:Fee("deposit", p.deposit, itemID, p.house, now) end
 end
 
 -- Share of your listings of an item that sold, once there are at least two results.
@@ -80,13 +113,17 @@ function Ledger:SellThrough(itemID)
 	return s.sold / (s.sold + s.expired)
 end
 
--- Totals since a time: per strategy { spent, earned, cost, profit, sales }, plus open lots.
+-- Totals since a time. Per strategy { spent, earned, cost, profit, sales, held, timed };
+-- total adds fees (all, cut, deposit, and cut per house), untracked sales, and holding
+-- (what unsold purchases cost).
 function Ledger:Summary(since)
 	since = since or 0
 	local data = self:Data()
-	local by, total = {}, { spent = 0, earned = 0, profit = 0, untracked = 0, holding = 0 }
+	local by = {}
+	local total = { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, untracked = 0, holding = 0,
+		fees = 0, cut = 0, deposit = 0, cutBy = {}, held = 0, timed = 0 }
 	local function bucket(name)
-		by[name] = by[name] or { spent = 0, earned = 0, profit = 0, sales = 0 }
+		by[name] = by[name] or { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, held = 0, timed = 0 }
 		return by[name]
 	end
 	for _, e in ipairs(data.entries) do
@@ -96,22 +133,101 @@ function Ledger:Summary(since)
 				total.spent = total.spent + e.copper
 			elseif e.kind == "sell" then
 				if e.cost then
-					local b = bucket(e.strategy)
-					b.earned = b.earned + e.copper
-					b.profit = b.profit + e.copper - e.cost
-					b.sales = b.sales + 1
-					total.earned = total.earned + e.copper
-					total.profit = total.profit + e.copper - e.cost
+					for _, b in ipairs({ bucket(e.strategy), total }) do
+						b.earned = b.earned + e.copper
+						b.cost = b.cost + e.cost
+						b.profit = b.profit + e.copper - e.cost
+						b.sales = b.sales + 1
+						if e.held then b.held, b.timed = b.held + e.held, b.timed + 1 end
+					end
 				else
 					total.untracked = total.untracked + e.copper
+				end
+			elseif e.kind == "fee" then
+				total.fees = total.fees + e.copper
+				if e.fee == "cut" then
+					total.cut = total.cut + e.copper
+					local house = e.house or "faction"
+					total.cutBy[house] = (total.cutBy[house] or 0) + e.copper
+				else
+					total.deposit = total.deposit + e.copper
 				end
 			end
 		end
 	end
+	-- Lost deposits come out of profit; the cut is already taken out of each sale.
+	total.profit = total.profit - total.deposit
 	for _, lots in pairs(data.lots) do
 		for _, lot in ipairs(lots) do total.holding = total.holding + lot.unit * lot.qty end
 	end
 	return by, total
+end
+
+-- Profit per day for the last `days` days, oldest first (today last).
+function Ledger:Daily(days, now)
+	now = now or APG:Now()
+	local today = APG.History:Day(now)
+	local out = {}
+	for i = 1, days do out[i] = 0 end
+	for _, e in ipairs(self:Data().entries) do
+		local i = days - (today - APG.History:Day(e.t))
+		if i >= 1 and i <= days then
+			if e.kind == "sell" and e.cost then
+				out[i] = out[i] + e.copper - e.cost
+			elseif e.kind == "fee" and e.fee == "deposit" then
+				out[i] = out[i] - e.copper
+			end
+		end
+	end
+	return out
+end
+
+-- What you hold: one row per item, { item, qty, cost, since, strategy }, oldest first.
+function Ledger:Stock()
+	local out = {}
+	for itemID, lots in pairs(self:Data().lots) do
+		local row = { item = itemID, qty = 0, cost = 0 }
+		for _, lot in ipairs(lots) do
+			row.qty = row.qty + lot.qty
+			row.cost = row.cost + lot.unit * lot.qty
+			if lot.t and (not row.since or lot.t < row.since) then row.since = lot.t end
+			row.strategy = row.strategy or lot.strategy
+		end
+		if row.qty > 0 then out[#out + 1] = row end
+	end
+	table.sort(out, function(a, b) return (a.since or 0) < (b.since or 0) end)
+	return out
+end
+
+-- What to do with stock you've held a while. cost: what you paid; worth: what it would
+-- bring on the AH after the cut (or nil); vendor: what a vendor pays for all of it.
+function Ledger.Advice(cost, worth, vendor, days)
+	if days and days < 3 then return "Fresh" end
+	if vendor and vendor > 0 and (not worth or vendor >= worth) then return "Vendor it" end
+	if not worth then return "Hold" end
+	if worth >= cost then return "Relist" end
+	return "Relist (loss)"
+end
+
+-- Items worth buying again: sold at least twice, at a profit, and quickly (2 days or
+-- less on average, when we know). List of { item, profit, sales, days }, best first.
+function Ledger:Restock(since)
+	local per = {}
+	for _, e in ipairs(self:Data().entries) do
+		if e.kind == "sell" and e.cost and e.t >= (since or 0) then
+			local p = per[e.item] or { item = e.item, profit = 0, sales = 0, held = 0, timed = 0 }
+			per[e.item] = p
+			p.profit, p.sales = p.profit + e.copper - e.cost, p.sales + 1
+			if e.held then p.held, p.timed = p.held + e.held, p.timed + 1 end
+		end
+	end
+	local list = {}
+	for _, p in pairs(per) do
+		p.days = p.timed > 0 and p.held / p.timed / 86400 or nil
+		if p.sales >= 2 and p.profit > 0 and (not p.days or p.days <= 2) then list[#list + 1] = p end
+	end
+	table.sort(list, function(a, b) return a.profit > b.profit end)
+	return list
 end
 
 -- Best and worst items by realized profit since a time: list of { item, profit }, best first.

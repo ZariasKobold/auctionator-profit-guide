@@ -35,7 +35,7 @@ Panel.TABS = {
 	{ key = "plan", label = "Plan", tip = { "Plan",
 		"The best set of flips for the gold you have and your free bag space." } },
 	{ key = "ledger", label = "Ledger", tip = { "Ledger",
-		"How your flips turned out: profit by strategy for today, the last 7 days, and all time." } },
+		"How your flips are doing, like a shop's books: Summary, Strategies, Items, and Stock views (buttons at the bottom)." } },
 }
 
 ------------------------------------------------------------------------------
@@ -74,50 +74,216 @@ function Panel:RowData(o)
 	return {
 		name = APG.Items:Name(o.itemID) .. (o.qty and o.qty > 1 and (" x" .. o.qty) or ""),
 		strategy = APG.Strategies.NAMES[o.strategy] or o.strategy,
-		cost = APG:Money(o.cost),
-		profit = APG:Money(o.profit),
+		each = APG:Money(o.buyUnit, true),
+		total = APG:Money(o.cost, true),
+		profit = APG:Money(o.profit, true),
 		roi = string.format("%d%%", (o.roi or 0) * 100),
 		confidence = string.format("%d%%", (o.confidence or 0) * 100),
 	}
 end
 
--- Lines for the ledger view: { label, amount }.
-function Panel:LedgerLines(now)
+-- Column headers for opportunity tabs, with what each one means (shown on hover).
+Panel.HEADERS = {
+	name = { "Item", "Item", "What to buy. \"x4\" means buy 4 of them." },
+	strategy = { "Strategy", "Strategy", "How you make money on it. Hover over a tab to read about each one." },
+	each = { "Each", "Price each", "What you pay for one. For crafting, the materials for one craft." },
+	total = { "Total cost", "Total cost", "What you'd spend to buy the whole amount (each times the x number). This is the gold you need on hand." },
+	profit = { "Profit", "Profit", "What you'd keep after selling all of it and paying the AH cut, minus the total cost." },
+	roi = { "ROI", "Return on investment", "Profit as a share of the total cost. 50% means every 1g you spend comes back as 1g 50s." },
+	confidence = { "Sure", "How sure", "How much to trust the numbers: fresh prices, days of price history, steady prices, and how often your listings sell. Low means risky." },
+}
+
+------------------------------------------------------------------------------
+-- Ledger views
+------------------------------------------------------------------------------
+-- Each returns { headers = { column = text }, rows = { { cells = { column = text }, wide, color } } }.
+-- A wide row's label spans the table, with its value in the Profit column.
+
+Panel.LEDGER_VIEWS = {
+	{ key = "summary", label = "Summary", tip = { "Summary",
+		"The headline numbers: profit, sales, margin, and fees for today, the last 7 days, and all time, plus this session, your stock, a 7-day chart, and your weekly goal." } },
+	{ key = "strategies", label = "Strategies", tip = { "Strategies",
+		"How each strategy is doing: sales, profit, return on investment, how long things take to sell, and how much of what you list actually sells." } },
+	{ key = "items", label = "Items", tip = { "Items",
+		"Your best and worst items, and a restock list: items that sold quickly at a profit, worth buying again." } },
+	{ key = "stock", label = "Stock", tip = { "Stock on hand",
+		"Everything you bought that hasn't sold yet: what you paid, what it's worth now, and how long you've held it. Older than 3 days gets advice." } },
+}
+Panel.ledgerView = "summary"
+
+local GOLD = "|cffffd100%s|r"
+local DAY = 86400
+
+local function heading(label) return { cells = { name = GOLD:format(label) }, wide = true } end
+local function wide(label, value) return { cells = { name = label, profit = value }, wide = true } end
+local function pct(part, whole)
+	if not whole or whole <= 0 then return "-" end
+	return string.format("%d%%", part / whole * 100 + 0.5)
+end
+local function days(held, timed)
+	if not timed or timed == 0 then return "-" end
+	return string.format("%.1fd", held / timed / DAY)
+end
+local function money(copper) return APG:Money(copper, true) end
+
+function Panel:LedgerSummary(now)
 	now = now or APG:Now()
-	local lines = {}
-	for _, period in ipairs({ { "Today", now - 86400 }, { "Last 7 days", now - 7 * 86400 }, { "All time", 0 } }) do
-		local by, total = APG.Ledger:Summary(period[2])
-		lines[#lines + 1] = { label = "|cffffd100" .. period[1] .. "|r: profit", amount = total.profit }
-		for _, name in ipairs(APG.Strategies.ORDER) do
-			local b = by[name]
-			if b and (b.sales > 0 or b.spent > 0) then
-				lines[#lines + 1] = { label = "   " .. APG.Strategies.NAMES[name] ..
-					string.format(" (%d sales, spent %s)", b.sales, APG:Money(b.spent)), amount = b.profit }
-			end
-		end
-		if period[2] == 0 then
-			lines[#lines + 1] = { label = "   Bought, not sold yet", amount = total.holding }
-			lines[#lines + 1] = { label = "   Other AH sales (bought before tracking)", amount = total.untracked }
-		end
+	local periods = { now - DAY, now - 7 * DAY, 0 }
+	local t = {}
+	for i, since in ipairs(periods) do
+		local _, total = APG.Ledger:Summary(since)
+		t[i] = total
 	end
-	local best = APG.Ledger:ByItem(0)
-	if #best > 0 then
-		lines[#lines + 1] = { label = "|cffffd100Best item|r: " .. APG.Items:Name(best[1].item), amount = best[1].profit }
-		if #best > 1 and best[#best].profit < 0 then
-			lines[#lines + 1] = { label = "|cffffd100Worst item|r: " .. APG.Items:Name(best[#best].item), amount = best[#best].profit }
-		end
+	local function row(label, fn) return { cells = { name = label, each = fn(t[1]), total = fn(t[2]), profit = fn(t[3]) } } end
+	local rows = {
+		row(GOLD:format("Profit"), function(x) return money(x.profit) end),
+		row("Sales", function(x) return tostring(x.sales) end),
+		row("Sold for", function(x) return money(x.earned) end),
+		row("Margin", function(x) return pct(x.profit, x.cost) end),
+		row("Fees (cut + lost deposits)", function(x) return money(x.fees) end),
+	}
+	-- This session
+	local session = APG.session and APG.session.start
+	if session then
+		local _, s = APG.Ledger:Summary(session)
+		local hours = (now - session) / 3600
+		local rate = hours >= 1 / 6 and (" (" .. money(s.profit / hours) .. " an hour)") or ""
+		rows[#rows + 1] = wide("This session: " .. money(s.profit) .. rate, "")
 	end
-	return lines
+	-- Stock
+	local stock = self:StockRows(now)
+	local paid, worth = 0, 0
+	for _, r in ipairs(stock) do paid, worth = paid + r.cost, worth + (r.worth or 0) end
+	rows[#rows + 1] = wide(string.format("Stock on hand: %d items, paid %s, worth %s now", #stock, money(paid), money(worth)), "")
+	-- The neutral house's bigger cut, when it's cost something this week
+	local neutral = t[2].cutBy.neutral or 0
+	if neutral > 0 then
+		rows[#rows + 1] = wide(string.format("The neutral AH's %d%% cut took %s this week", APG.Market:Cut("neutral") * 100, money(neutral)), "")
+	end
+	if t[3].untracked > 0 then
+		rows[#rows + 1] = wide("Other AH sales (bought before tracking)", money(t[3].untracked))
+	end
+	return { headers = { name = "Summary", each = "Today", total = "7 days", profit = "All time" }, rows = rows, chart = true }
+end
+
+function Panel:LedgerStrategies()
+	local by, total = APG.Ledger:Summary(0)
+	local speedBy = APG.Ledger:Data().speedBy
+	local rows = {}
+	local function add(label, b, sp)
+		local listed = sp and (sp.sold + sp.expired) or 0
+		rows[#rows + 1] = { cells = {
+			name = label,
+			each = tostring(b.sales),
+			total = days(b.held, b.timed),
+			profit = money(b.profit),
+			roi = pct(b.profit, b.cost),
+			confidence = listed > 0 and pct(sp.sold, listed) or "-",
+		}, color = b.profit < 0 and "red" or nil }
+	end
+	for _, name in ipairs(APG.Strategies.ORDER) do
+		local b = by[name]
+		if b and (b.sales > 0 or b.spent > 0) then add(APG.Strategies.NAMES[name], b, speedBy[name]) end
+	end
+	if #rows == 0 then rows[1] = wide("No tracked sales yet. Buy something from an opportunity, then sell it.", "") end
+	if total.sales > 0 then
+		local sold, expired = 0, 0
+		for _, sp in pairs(speedBy) do sold, expired = sold + sp.sold, expired + sp.expired end
+		add(GOLD:format("All strategies"), total, { sold = sold, expired = expired })
+	end
+	return { headers = { name = "Strategy", each = "Sales", total = "Avg days", profit = "Profit", roi = "ROI", confidence = "Sold %" }, rows = rows }
+end
+
+function Panel:LedgerItems()
+	local list = APG.Ledger:ByItem(0)
+	local rows = {}
+	local function item(p, extra)
+		rows[#rows + 1] = { cells = { name = APG.Items:Name(p.item), each = extra or "", profit = money(p.profit) },
+			color = p.profit < 0 and "red" or nil }
+	end
+	rows[#rows + 1] = heading("Best items")
+	for i = 1, math.min(5, #list) do if list[i].profit > 0 then item(list[i]) end end
+	local losers = {}
+	for i = #list, 1, -1 do
+		if list[i].profit < 0 and #losers < 5 then losers[#losers + 1] = list[i] end
+	end
+	if #losers > 0 then
+		rows[#rows + 1] = heading("Worst items")
+		for _, p in ipairs(losers) do item(p) end
+	end
+	local restock = APG.Ledger:Restock(0)
+	rows[#rows + 1] = heading("Restock: sold fast at a profit")
+	if #restock == 0 then rows[#rows + 1] = wide("   Nothing yet: needs 2+ quick, profitable sales of an item.", "") end
+	for i = 1, math.min(5, #restock) do
+		local r = restock[i]
+		item(r, string.format("%d sold%s", r.sales, r.days and string.format(", %.1fd", r.days) or ""))
+	end
+	if #list == 0 then rows = { wide("No tracked sales yet.", "") } end
+	return { headers = { name = "Item", each = "", profit = "Profit" }, rows = rows }
+end
+
+-- Stock with what it's worth now and advice: list of { item, qty, cost, worth, vendor, age, advice }.
+function Panel:StockRows(now)
+	now = now or APG:Now()
+	local key, cut = APG.Market:Key(), APG.Market:Cut()
+	local out = {}
+	for _, r in ipairs(APG.Ledger:Stock()) do
+		local e = APG.History:Get(key, r.item)
+		local unit = (e and e.last) or APG.Auctionator:Price(r.item)
+		r.worth = unit and unit * r.qty * (1 - cut) or nil
+		local v = APG.Items:VendorSell(r.item)
+		r.vendor = v and v * r.qty or nil
+		r.age = r.since and (now - r.since) / DAY or nil
+		r.advice = APG.Ledger.Advice(r.cost, r.worth, r.vendor, r.age)
+		out[#out + 1] = r
+	end
+	return out
+end
+
+function Panel:LedgerStock(now)
+	local rows = {}
+	for _, r in ipairs(self:StockRows(now)) do
+		local diff = r.worth and (r.worth - r.cost)
+		rows[#rows + 1] = { cells = {
+			name = APG.Items:Name(r.item) .. (r.qty > 1 and (" x" .. r.qty) or ""),
+			strategy = r.advice,
+			each = money(r.cost),
+			total = r.worth and money(r.worth) or "?",
+			profit = diff and money(diff) or "?",
+			roi = r.age and string.format("%dd", r.age) or "?",
+		}, color = (r.advice ~= "Fresh") and "warn" or nil }
+	end
+	if #rows == 0 then rows[1] = wide("Nothing held: everything you bought through the guide has sold.", "") end
+	return { headers = { name = "Item", strategy = "Advice", each = "Paid", total = "Worth now", profit = "Gain", roi = "Held" }, rows = rows }
+end
+
+function Panel:LedgerView(now)
+	local v = self.ledgerView
+	if v == "strategies" then return self:LedgerStrategies() end
+	if v == "items" then return self:LedgerItems() end
+	if v == "stock" then return self:LedgerStock(now) end
+	return self:LedgerSummary(now)
+end
+
+-- Weekly goal progress: goal, profit over the last 7 days, share (0..1), or nil without a goal.
+function Panel:Goal(now)
+	local goal = APG:Setting("goal")
+	if not goal or goal <= 0 then return nil end
+	local _, total = APG.Ledger:Summary((now or APG:Now()) - 7 * DAY)
+	return goal, total.profit, math.max(0, math.min(1, total.profit / goal))
 end
 
 function Panel:Status()
-	local scan = APG.db.lastScan
 	local parts = {}
-	if scan then
-		local mins = math.floor((APG:Now() - scan.time) / 60)
-		parts[#parts + 1] = string.format("Scan: %s, %d min ago", scan.key, mins)
+	-- Prices arrive from the full scan list or from AH searches (Forever: searches).
+	local scan, browse = APG.db.lastScan, APG.db.browse
+	local last = math.max(scan and scan.time or 0, browse and browse.last or 0)
+	if last > 0 then
+		local count = 0
+		for _ in pairs((APG.db.history or {})[APG.Market:Key()] or {}) do count = count + 1 end
+		parts[#parts + 1] = string.format("Prices for %d items, updated %d min ago", count, math.floor((APG:Now() - last) / 60))
 	else
-		parts[#parts + 1] = "No scan yet: run Auctionator's full scan at the AH"
+		parts[#parts + 1] = "No prices yet: run Auctionator's full scan at the AH"
 	end
 	parts[#parts + 1] = string.format("%s AH, %d%% cut", APG.Market.house, APG.Market:Cut() * 100)
 	if self.filter == "plan" and self.planTotal then
@@ -139,13 +305,16 @@ end
 
 -- Column layout: key, x, width, justify.
 local COLUMNS = {
-	{ "name", 30, 200, "LEFT" },
-	{ "strategy", 235, 95, "LEFT" },
-	{ "cost", 330, 80, "RIGHT" },
-	{ "profit", 415, 80, "RIGHT" },
-	{ "roi", 500, 40, "RIGHT" },
-	{ "confidence", 545, 40, "RIGHT" },
+	{ "name", 30, 170, "LEFT" },
+	{ "strategy", 205, 85, "LEFT" },
+	{ "each", 292, 68, "RIGHT" },
+	{ "total", 362, 72, "RIGHT" },
+	{ "profit", 438, 72, "RIGHT" },
+	{ "roi", 512, 36, "RIGHT" },
+	{ "confidence", 550, 38, "RIGHT" },
 }
+local NAME_WIDTH, WIDE_WIDTH = 170, 400
+local CHART_ROWS = 9 -- the Summary uses this many rows; the chart fills the space below
 
 -- Help tooltips sit outside the panel (above it for the tabs, below it for the bottom
 -- buttons), so they never cover the tabs or rows you might click next.
@@ -255,15 +424,23 @@ function Panel:Build()
 	self.status:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -56)
 	self.status:SetWidth(WIDTH - 28)
 
-	-- Column headers
-	local headers = { name = "Item", strategy = "Strategy", cost = "Cost", profit = "Profit", roi = "ROI", confidence = "Sure" }
+	-- Column headers (hover for what each means)
 	self.headers = {}
 	for _, col in ipairs(COLUMNS) do
-		local h = text(f, "OVERLAY", "GameFontNormalSmall", col[4])
-		h:SetPoint("TOPLEFT", f, "TOPLEFT", col[2], -74)
-		h:SetWidth(col[3])
-		h:SetText(headers[col[1]])
-		self.headers[col[1]] = h
+		local key = col[1]
+		local hover = CreateFrame("Frame", nil, f)
+		hover:SetPoint("TOPLEFT", f, "TOPLEFT", col[2], -72)
+		hover:SetSize(col[3], 14)
+		hover:EnableMouse(true)
+		local h = text(hover, "OVERLAY", "GameFontNormalSmall", col[4])
+		h:SetAllPoints()
+		hover:SetScript("OnEnter", function(frame)
+			if Panel.filter == "ledger" then return end
+			local info = Panel.HEADERS[key]
+			Panel:ShowHelp(frame, { info[2], info[3] })
+		end)
+		hover:SetScript("OnLeave", hideTooltip)
+		self.headers[key] = h
 	end
 
 	-- Rows
@@ -308,6 +485,24 @@ function Panel:Build()
 	list:SetScript("OnLeave", hideTooltip)
 	self.listButton = list
 
+	-- Ledger view buttons (where the shopping list button is on other tabs)
+	self.viewButtons = {}
+	for i, view in ipairs(self.LEDGER_VIEWS) do
+		local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+		b:SetSize(92, 22)
+		b:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12 + (i - 1) * 94, 10)
+		b:SetText(view.label)
+		b:SetScript("OnClick", function()
+			Panel.ledgerView, Panel.offset = view.key, 0
+			Panel:Refresh()
+		end)
+		b:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, view.tip, true) end)
+		b:SetScript("OnLeave", hideTooltip)
+		self.viewButtons[view.key] = b
+	end
+
+	self:BuildChart(f)
+
 	self.footer = text(f, "OVERLAY", "GameFontDisableSmall", "RIGHT")
 	self.footer:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 16)
 	self.footer:SetText("Every purchase is your click.")
@@ -316,6 +511,82 @@ function Panel:Build()
 	return f
 end
 
+-- The Summary's 7-day profit chart and weekly goal bar.
+function Panel:BuildChart(f)
+	local c = CreateFrame("Frame", nil, f)
+	c:SetPoint("TOPLEFT", f, "TOPLEFT", 20, -96 - CHART_ROWS * ROW_HEIGHT)
+	c:SetSize(WIDTH - 40, 112)
+	c:Hide()
+	self.chart = c
+	c.title = text(c, "OVERLAY", "GameFontNormalSmall")
+	c.title:SetPoint("TOPRIGHT", c, "TOPRIGHT", 0, 0)
+	c.title:SetText("Profit, last 7 days")
+	c.bars, c.labels, c.values = {}, {}, {}
+	local barWidth = 50
+	for i = 1, 7 do
+		local x = 20 + (i - 1) * 70
+		local bar = c:CreateTexture(nil, "ARTWORK")
+		bar:SetColorTexture(0.2, 0.8, 0.2, 0.8)
+		bar:SetWidth(barWidth)
+		c.bars[i] = bar
+		bar.x = x
+		local label = text(c, "OVERLAY", "GameFontDisableSmall", "CENTER")
+		label:SetWidth(barWidth + 16)
+		label:SetPoint("TOPLEFT", c, "TOPLEFT", x - 8, -72)
+		c.labels[i] = label
+		local value = text(c, "OVERLAY", "GameFontHighlightSmall", "CENTER")
+		value:SetWidth(barWidth + 16)
+		c.values[i] = value
+	end
+	c.goalBack = c:CreateTexture(nil, "BACKGROUND")
+	c.goalBack:SetColorTexture(0, 0, 0, 0.6)
+	c.goalBack:SetPoint("TOPLEFT", c, "TOPLEFT", 0, -88)
+	c.goalBack:SetSize(WIDTH - 40, 16)
+	c.goalFill = c:CreateTexture(nil, "ARTWORK")
+	c.goalFill:SetColorTexture(1, 0.82, 0, 0.7)
+	c.goalFill:SetPoint("TOPLEFT", c.goalBack, "TOPLEFT", 0, 0)
+	c.goalFill:SetHeight(16)
+	c.goalText = text(c, "OVERLAY", "GameFontHighlightSmall", "CENTER")
+	c.goalText:SetAllPoints(c.goalBack)
+end
+
+local function dayLabel(t)
+	if type(date) ~= "function" then return "" end
+	local ok, s = pcall(date, "%a", t)
+	return ok and s or ""
+end
+
+function Panel:DrawChart(now)
+	local c = self.chart
+	now = now or APG:Now()
+	local daily = APG.Ledger:Daily(7, now)
+	local top = 1
+	for _, v in ipairs(daily) do top = math.max(top, math.abs(v)) end
+	local height = 42
+	for i, v in ipairs(daily) do
+		local bar, h = c.bars[i], math.max(1, math.abs(v) / top * height)
+		bar:ClearAllPoints()
+		bar:SetPoint("BOTTOMLEFT", c, "TOPLEFT", bar.x, -68)
+		bar:SetHeight(h)
+		if v < 0 then bar:SetColorTexture(0.9, 0.2, 0.2, 0.8) else bar:SetColorTexture(0.2, 0.8, 0.2, 0.8) end
+		c.labels[i]:SetText(i == 7 and "Today" or dayLabel(now - (7 - i) * DAY))
+		c.values[i]:ClearAllPoints()
+		c.values[i]:SetPoint("BOTTOMLEFT", c, "TOPLEFT", bar.x - 8, -66 + h)
+		c.values[i]:SetText(v ~= 0 and money(v) or "")
+	end
+	local goal, profit, share = self:Goal(now)
+	if goal then
+		c.goalFill:SetWidth(math.max(1, (WIDTH - 40) * share))
+		c.goalFill:Show()
+		c.goalText:SetText(string.format("Weekly goal: %s of %s (%d%%)", money(profit), money(goal), share * 100))
+	else
+		c.goalFill:Hide()
+		c.goalText:SetText("No weekly goal yet. Set one with /apg goal 50g")
+	end
+end
+
+local COLORS = { red = { 1, 0.3, 0.3 }, warn = { 1, 0.7, 0.3 } }
+
 function Panel:Refresh()
 	local f = self.frame
 	if not f or not f:IsShown() then return end
@@ -323,31 +594,46 @@ function Panel:Refresh()
 		if key == self.filter then b:LockHighlight() else b:UnlockHighlight() end
 	end
 	local ledger = self.filter == "ledger"
-	local list = ledger and self:LedgerLines() or self:List()
+	local view = ledger and self:LedgerView() or nil
+	local list = ledger and view.rows or self:List()
 	self.count = #list
 	self.status:SetText(self:Status())
-	for _, key in ipairs({ "strategy", "cost", "roi", "confidence" }) do self.headers[key]:SetShown(not ledger) end
-	self.headers.name:SetText(ledger and "Ledger" or "Item")
+	for _, col in ipairs(COLUMNS) do
+		local key = col[1]
+		self.headers[key]:SetText(ledger and (view.headers[key] or "") or self.HEADERS[key][1])
+	end
 	self.listButton:SetShown(not ledger)
+	for key, b in pairs(self.viewButtons) do
+		b:SetShown(ledger)
+		if key == self.ledgerView then b:LockHighlight() else b:UnlockHighlight() end
+	end
+	local chart = ledger and view.chart
+	self.chart:SetShown(chart and true or false)
+	if chart then self:DrawChart() end
 
 	for i, row in ipairs(self.rows) do
 		local entry = list[i + self.offset]
 		row.opportunity = nil
-		if not entry then
+		if not entry or (chart and i > CHART_ROWS) then
 			row:Hide()
 		elseif ledger then
 			row:Show()
 			row.icon:Hide()
-			for key, cell in pairs(row.cells) do cell:SetText("") end
-			row.cells.name:SetWidth(380)
-			row.cells.name:SetText(entry.label)
-			row.cells.profit:SetText(APG:Money(entry.amount))
+			row.cells.name:SetWidth(entry.wide and WIDE_WIDTH or NAME_WIDTH)
+			local color = COLORS[entry.color] or { 1, 1, 1 }
+			for key, cell in pairs(row.cells) do
+				cell:SetText(entry.cells[key] or "")
+				cell:SetTextColor(color[1], color[2], color[3])
+			end
 		else
 			row:Show()
 			row.opportunity = entry
 			local data = self:RowData(entry)
-			row.cells.name:SetWidth(200)
-			for key, cell in pairs(row.cells) do cell:SetText(data[key] or "") end
+			row.cells.name:SetWidth(NAME_WIDTH)
+			for key, cell in pairs(row.cells) do
+				cell:SetText(data[key] or "")
+				cell:SetTextColor(1, 1, 1)
+			end
 			local icon
 			if C_Item and C_Item.GetItemIconByID then
 				local ok, id = pcall(C_Item.GetItemIconByID, entry.itemID)
