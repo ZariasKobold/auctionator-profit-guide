@@ -155,12 +155,20 @@ class StrategyTests(EngineTestCase):
             reagents = { { item = 2, count = 1 } }, creates = { item = 3, min = 1, max = 1 } } }""")
         self.record(2, [50] * 7)
         self.record(3, [200] * 7)
+        craft = self.db.settings.craft
+        # "My recipes" (the default): only what this character knows.
+        self.assertEqual(self.find("craft"), [])
+        self.apg.Professions.Known(self.apg.Professions)[100] = True
         o = self.find("craft")[0]
         self.assertEqual(o["cost"], 50)
         self.assertAlmostEqual(o["profit"], 200 * 0.95 - 50)
-        # Only recipes you know, once any are known.
-        self.db.known = self.lua.eval("{ [999] = true }")
+        # Hiding the profession hides it; "all recipes" ignores what you know.
+        craft.hide.Mining = True
         self.assertEqual(self.find("craft"), [])
+        craft.hide.Mining = None
+        craft.mine = False
+        self.apg.Professions.Known(self.apg.Professions)[100] = None
+        self.assertEqual(len(self.find("craft")), 1)
 
     def test_disenchant(self):
         self.record(5, [100] * 7)          # boots, ilvl 22
@@ -355,7 +363,17 @@ class AdapterTests(EngineTestCase):
         r = to_py(self.db.recipes[100])
         self.assertEqual(r["reagents"], [{"item": 2, "count": 1}])
         self.assertEqual(r["creates"], {"item": 3, "min": 1, "max": 1})
-        self.assertTrue(self.db.known[100])
+        self.assertTrue(P.Known(P)[100])
+        # Someone else's window (a chat link) adds recipes but doesn't mark them yours.
+        self.lua.execute("C_TradeSkillUI.IsTradeSkillLinked = function() return true end")
+        P.Known(P)[100] = None
+        self.assertEqual(P.Read(P), 1)
+        self.assertIsNone(P.Known(P)[100])
+        # Old shared list is dropped on load.
+        self.db.known = self.lua.eval("{ [5] = true }")
+        for fn in self.lua.eval("function(t) local out = {} for _, f in ipairs(t) do out[#out+1] = f end return out end")(self.apg.onLoad).values():
+            fn()
+        self.assertIsNone(self.db.known)
 
 
 class UITests(EngineTestCase):
@@ -373,6 +391,15 @@ class UITests(EngineTestCase):
             tip = to_py(tab["tip"])
             self.assertGreaterEqual(len(tip), 2, tab["key"])  # every tab explains itself
         self.run_lua("for _, t in ipairs(APG.Panel.TABS) do APG.Panel:ShowHelp(APG.Panel.tabs[t.key], t.tip) end")
+        # The Craft tab's filter menu builds and its entries work.
+        self.run_lua("""
+            APG.Panel.filter = "craft"; APG.Panel:Refresh()
+            local entries = APG.Panel:CraftFilterEntries()
+            APG.Panel:ShowMenu(APG.Panel.filterButton, entries)
+            entries[3].onClick()
+        """)
+        self.assertFalse(self.db.settings.craft.mine)
+        self.assertEqual(P.CraftFilterLabel(P), "Filter: All")
         row = to_py(P.RowData(P, self.apg.opportunities[1]))
         self.assertEqual(row["name"], "Copper Bar x4")
         self.assertEqual(row["strategy"], "Underpriced")

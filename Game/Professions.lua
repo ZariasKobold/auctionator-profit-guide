@@ -1,8 +1,10 @@
 -- Auctionator Profit Guide
--- Professions: reads the recipes you know (and their materials) when you open a profession
--- window, for the crafting finder.
---   db.known[recipeID] = true
+-- Professions: reads recipes (and their materials) when a profession window opens, for the
+-- crafting finder.
+--   db.knownBy[character][recipeID] = true   recipes each of your characters knows
 --   db.recipes[recipeID] = { id, name, profession, reagents = {{ item, count }}, creates = { item, min, max } }
+-- Someone else's profession (a [Tailoring] link clicked in chat, a guild member's) adds its
+-- recipes to db.recipes, for "all recipes", but never marks them as yours.
 -- Tries the modern C_TradeSkillUI first, then the older GetTradeSkill* functions.
 
 local ADDON, APG = ...
@@ -10,7 +12,57 @@ local ADDON, APG = ...
 local Professions = {}
 APG.Professions = Professions
 
-local function readModern()
+-- This character, as a key: "Name - Ruleset".
+function Professions:Character()
+	local ok, name = pcall(UnitName, "player")
+	name = ok and APG:Readable(name)
+	if type(name) ~= "string" or name == "" then name = "?" end
+	return name .. " - " .. APG.Market:Ruleset()
+end
+
+function Professions:CharacterName()
+	return (self:Character():match("^(.-) %- ") or self:Character())
+end
+
+-- The recipes this character knows (a set), creating it if needed.
+function Professions:Known()
+	APG.db.knownBy = APG.db.knownBy or {}
+	local char = self:Character()
+	APG.db.knownBy[char] = APG.db.knownBy[char] or {}
+	return APG.db.knownBy[char]
+end
+
+-- True when the open profession window is someone else's (a chat link, a guild member, an NPC).
+function Professions:IsOthers()
+	local TS = C_TradeSkillUI
+	if type(TS) ~= "table" then return false end
+	for _, fn in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsNPCCrafting", "IsTradeSkillGuildMember" }) do
+		if type(TS[fn]) == "function" then
+			local ok, yes = pcall(TS[fn])
+			if ok and APG:Readable(yes) == true then return true end
+		end
+	end
+	return false
+end
+
+-- This character's profession names (a set), from GetProfessions.
+function Professions:Mine()
+	local out = {}
+	if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then return out end
+	local list = { pcall(GetProfessions) }
+	if not table.remove(list, 1) then return out end
+	for i = 1, 7 do
+		local index = APG:Number(list[i])
+		if index then
+			local ok, name = pcall(GetProfessionInfo, index)
+			name = ok and APG:Readable(name)
+			if type(name) == "string" then out[name] = true end
+		end
+	end
+	return out
+end
+
+local function readModern(known)
 	local TS = C_TradeSkillUI
 	if type(TS) ~= "table" or type(TS.GetAllRecipeIDs) ~= "function" then return 0 end
 	local ok, ids = pcall(TS.GetAllRecipeIDs)
@@ -37,7 +89,7 @@ local function readModern()
 					end
 				end
 				local product = APG:Number(s.outputItemID)
-				APG.db.known[id] = true
+				if known then known[id] = true end
 				APG.db.recipes[id] = {
 					id = id, name = APG:Readable(info.name), profession = profession, reagents = reagents,
 					creates = product and { item = product, min = APG:Number(s.quantityMin) or 1,
@@ -50,7 +102,7 @@ local function readModern()
 	return count
 end
 
-local function readLegacy()
+local function readLegacy(known)
 	if type(GetNumTradeSkills) ~= "function" then return 0 end
 	local ok, n = pcall(GetNumTradeSkills)
 	n = ok and APG:Number(n) or 0
@@ -78,7 +130,7 @@ local function readLegacy()
 			end
 			if product then
 				local id = "trade:" .. product
-				APG.db.known[id] = true
+				if known then known[id] = true end
 				APG.db.recipes[id] = {
 					id = id, name = name, profession = profession, reagents = reagents,
 					creates = { item = product, min = okM and APG:Number(min) or 1, max = okM and APG:Number(max) or 1 },
@@ -91,10 +143,10 @@ local function readLegacy()
 end
 
 function Professions:Read()
-	APG.db.known = APG.db.known or {}
 	APG.db.recipes = APG.db.recipes or {}
-	local count = readModern()
-	if count == 0 then count = readLegacy() end
+	local known = not self:IsOthers() and self:Known() or nil
+	local count = readModern(known)
+	if count == 0 then count = readLegacy(known) end
 	return count
 end
 
@@ -119,4 +171,13 @@ for event in pairs(handlers) do pcall(frame.RegisterEvent, frame, event) end
 frame:SetScript("OnEvent", function(_, event, ...)
 	local fn = handlers[event]
 	if fn then fn(...) end
+end)
+
+-- v0.2.1: recipes used to be one list for the whole account, and chat links added other
+-- players' recipes to it. Start each character's list fresh; recipes stay for "all".
+table.insert(APG.onLoad, function()
+	if APG.db.known then
+		APG.db.known = nil
+		APG:Print("crafting now keeps each character's recipes apart. Open your profession windows once to relearn yours.")
+	end
 end)

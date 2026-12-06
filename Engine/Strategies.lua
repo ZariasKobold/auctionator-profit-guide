@@ -11,6 +11,7 @@
 --   ctx.vendorItems    [itemID] = { price, per, limited, vendor, zone }: things vendors sell
 --   ctx.recipes        list of { id, name, profession, reagents = {{item, count}}, creates = {item, min, max} }
 --   ctx.known          set of recipe IDs you know, or nil to include every recipe
+--   ctx.hideProfessions set of profession names to leave out of crafting
 --   ctx.item(id)       { name, quality, ilvl, classID, stack } or nil when not loaded
 --   ctx.sellThrough(id) share of your listings that sold, or nil
 
@@ -140,7 +141,8 @@ Strategies.UnitPrice = unitPrice
 function Strategies.craft(ctx)
 	local out = {}
 	for _, r in ipairs(ctx.recipes or {}) do
-		if r.creates and (not ctx.known or ctx.known[r.id]) then
+		local hidden = ctx.hideProfessions and r.profession and ctx.hideProfessions[r.profession]
+		if r.creates and not hidden and (not ctx.known or ctx.known[r.id]) then
 			local cost = 0
 			for _, reagent in ipairs(r.reagents or {}) do
 				local p = unitPrice(ctx, reagent.item)

@@ -74,6 +74,8 @@ APG.DEFAULTS = {
 	underpriced = 0.30,      -- "underpriced" = at least this far below the 7-day median
 	historyDays = 30,        -- days of price history to keep
 	goal = 0,                -- weekly profit goal in copper (0: none). Set with /apg goal.
+	-- Craft tab filter: only this character's recipes, and professions to hide by name.
+	craft = { mine = true, hide = {} },
 }
 
 -- "12g 50s", "50s", "3g", "120c", or a plain number of gold -> copper (or nil).

@@ -384,6 +384,113 @@ function Panel:MakeShoppingList()
 	end
 end
 
+------------------------------------------------------------------------------
+-- Craft filter: one Filter button with a dropdown of choices, like Blizzard's own
+-- profession and auction house windows. The menu stays open while you tick boxes.
+------------------------------------------------------------------------------
+
+-- Menu entries: { text, checked, radio, heading, onClick }.
+function Panel:CraftFilterEntries()
+	local craft = APG:Setting("craft")
+	local P = APG.Professions
+	local mine = P:Mine()
+	local entries = {
+		{ text = "Show", heading = true },
+		{ text = "My recipes (" .. P:CharacterName() .. ")", radio = true, checked = craft.mine,
+			onClick = function() craft.mine = true end },
+		{ text = "All recipes I've seen", radio = true, checked = not craft.mine,
+			onClick = function() craft.mine = false end },
+		{ text = "Professions", heading = true },
+	}
+	local names, seen = {}, {}
+	for _, r in ipairs(APG.Analyze:Recipes()) do
+		if r.profession and not seen[r.profession] then
+			seen[r.profession] = true
+			names[#names + 1] = r.profession
+		end
+	end
+	table.sort(names, function(a, b)
+		if (mine[a] and true or false) ~= (mine[b] and true or false) then return mine[a] and true or false end
+		return a < b
+	end)
+	for _, name in ipairs(names) do
+		entries[#entries + 1] = { text = name .. (mine[name] and " |cff888888(yours)|r" or ""),
+			checked = not craft.hide[name], onClick = function()
+				craft.hide[name] = not craft.hide[name] or nil
+			end }
+	end
+	if #names == 0 then entries[#entries + 1] = { text = "|cff888888None yet: open a profession window|r" } end
+	entries[#entries + 1] = { text = "Show all professions", onClick = function() wipe(craft.hide) end }
+	return entries
+end
+
+function Panel:CraftFilterLabel()
+	local craft = APG:Setting("craft")
+	local hidden = 0
+	for _ in pairs(craft.hide) do hidden = hidden + 1 end
+	return "Filter: " .. (craft.mine and "My recipes" or "All") .. (hidden > 0 and (", " .. hidden .. " hidden") or "")
+end
+
+function Panel:BuildMenu()
+	if self.menu then return self.menu end
+	local m = CreateFrame("Frame", nil, UIParent)
+	m:SetFrameStrata("FULLSCREEN_DIALOG")
+	m:SetClampedToScreen(true)
+	m:EnableMouse(true)
+	local bg = m:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0.05, 0.05, 0.05, 0.95)
+	m.buttons = {}
+	m:Hide()
+	self.menu = m
+	return m
+end
+
+function Panel:ShowMenu(owner, entries)
+	local m = self:BuildMenu()
+	local width = 200
+	for i, e in ipairs(entries) do
+		local b = m.buttons[i]
+		if not b then
+			b = CreateFrame("Button", nil, m)
+			b:SetHeight(18)
+			b:SetHighlightTexture("Interface\QuestFrame\UI-QuestTitleHighlight", "ADD")
+			b.text = text(b, "OVERLAY", "GameFontHighlightSmall")
+			b.text:SetPoint("LEFT", b, "LEFT", 8, 0)
+			m.buttons[i] = b
+		end
+		local mark = ""
+		if e.checked ~= nil then
+			mark = e.checked and (e.radio and "|cffffd100(o)|r " or "|cffffd100[x]|r ") or (e.radio and "( ) " or "[  ] ")
+		end
+		b.text:SetText(e.heading and ("|cffffd100" .. e.text .. "|r") or (mark .. e.text))
+		b:EnableMouse(e.onClick and true or false)
+		b:SetScript("OnClick", function()
+			if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON) end
+			e.onClick()
+			APG.Analyze:Run()
+			Panel:ShowMenu(owner, Panel:CraftFilterEntries()) -- redraw with the new ticks
+		end)
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", m, "TOPLEFT", 4, -4 - (i - 1) * 18)
+		b:Show()
+		local w = b.text.GetStringWidth and b.text:GetStringWidth()
+		if type(w) == "number" then width = math.max(width, w + 24) end
+	end
+	for i = #entries + 1, #m.buttons do m.buttons[i]:Hide() end
+	for i = 1, #entries do m.buttons[i]:SetWidth(width) end
+	m:SetSize(width + 8, 8 + #entries * 18)
+	m:ClearAllPoints()
+	m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+	m.owner = owner
+	m:Show()
+	if owner.SetText then owner:SetText(self:CraftFilterLabel()) end
+end
+
+function Panel:CloseMenu()
+	if self.menu then self.menu:Hide() end
+end
+
 function Panel:Build()
 	if self.frame then return self.frame end
 	local f = CreateFrame("Frame", "AuctionatorProfitGuideFrame", UIParent, "BasicFrameTemplateWithInset")
@@ -485,6 +592,22 @@ function Panel:Build()
 	list:SetScript("OnLeave", hideTooltip)
 	self.listButton = list
 
+	local filter = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	filter:SetSize(190, 22)
+	filter:SetPoint("LEFT", list, "RIGHT", 6, 0)
+	filter:SetScript("OnClick", function(btn)
+		if Panel.menu and Panel.menu:IsShown() and Panel.menu.owner == btn then
+			Panel:CloseMenu()
+		else
+			hideTooltip()
+			Panel:ShowMenu(btn, Panel:CraftFilterEntries())
+		end
+	end)
+	filter:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, { "Filter",
+		"Choose which recipes to show: only the ones this character knows, or every recipe the guide has seen. Untick a profession to hide it." }, true) end)
+	filter:SetScript("OnLeave", hideTooltip)
+	self.filterButton = filter
+
 	-- Ledger view buttons (where the shopping list button is on other tabs)
 	self.viewButtons = {}
 	for i, view in ipairs(self.LEDGER_VIEWS) do
@@ -508,6 +631,7 @@ function Panel:Build()
 	self.footer:SetText("Every purchase is your click.")
 
 	f:SetScript("OnShow", function() APG.Analyze:Run() end)
+	f:SetScript("OnHide", function() Panel:CloseMenu() end)
 	return f
 end
 
@@ -603,6 +727,10 @@ function Panel:Refresh()
 		self.headers[key]:SetText(ledger and (view.headers[key] or "") or self.HEADERS[key][1])
 	end
 	self.listButton:SetShown(not ledger)
+	local craftTab = self.filter == "craft"
+	self.filterButton:SetShown(craftTab)
+	self.filterButton:SetText(self:CraftFilterLabel())
+	if not craftTab then self:CloseMenu() end
 	for key, b in pairs(self.viewButtons) do
 		b:SetShown(ledger)
 		if key == self.ledgerView then b:LockHighlight() else b:UnlockHighlight() end
@@ -644,7 +772,11 @@ function Panel:Refresh()
 		end
 	end
 	if #list == 0 and not ledger then
-		self.status:SetText(self:Status() .. "  |  Nothing here yet")
+		if craftTab and APG:Setting("craft").mine and not next(APG.Professions:Known()) then
+			self.status:SetText("Open each of your profession windows once so the guide learns your recipes.")
+		else
+			self.status:SetText(self:Status() .. "  |  Nothing here yet")
+		end
 	end
 end
 

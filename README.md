@@ -15,7 +15,7 @@ Everything below is built and covered by tests against a stand-in for the game. 
 | **Vendor snipes** | AH listings cheaper than what a vendor pays for them. Buy, sell to any vendor. |
 | **Underpriced** | The cheapest listing is well below the item's usual price (30% by default). |
 | **Vendor to AH** | Things vendors sell that go for more on the AH. Vendors you visit are learned automatically, and they're marked with a coin in the vendor window. |
-| **Crafting** | Materials cost less than the crafted item sells for. Uses the recipes you know (open your profession window once). |
+| **Crafting** | Materials cost less than the crafted item sells for. Uses the recipes this character knows (open each profession window once). The **Filter** button switches to every recipe the guide has seen (from chat links, other characters) and hides professions. |
 | **Disenchant** | Armor and weapons worth more as disenchanting materials. |
 | **Faction gap** | Cheaper at this house than at the other one (faction vs neutral), after the other house's cut. |
 

@@ -35,7 +35,7 @@ function Analyze:Context(now)
 	local Market = APG.Market
 	local house = Market.house
 	local history = APG.db.history or {}
-	local known = APG.db.known
+	local craft = APG:Setting("craft")
 	return {
 		now = now,
 		house = house,
@@ -47,7 +47,8 @@ function Analyze:Context(now)
 		vendorSell = function(id) return APG.Items:VendorSell(id) end,
 		vendorItems = self:VendorItems(),
 		recipes = self:Recipes(),
-		known = (known and next(known)) and known or nil,
+		known = craft.mine and APG.Professions:Known() or nil,
+		hideProfessions = craft.hide,
 		item = function(id) return APG.Items:Get(id) end,
 		sellThrough = function(id) return APG.Ledger:SellThrough(id) end,
 	}
