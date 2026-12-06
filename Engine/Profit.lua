@@ -85,6 +85,22 @@ function Profit:Confidence(e, now, sellThrough)
 		reasons[#reasons + 1] = "thin market"
 	end
 
+	-- Does it actually sell? Listings vanishing are a sign it does; the same listing
+	-- sitting for days is a sign it doesn't.
+	local demand = History:Demand(e, now)
+	if demand then
+		if demand.tracked < 2 then
+			score = score * 0.85
+			reasons[#reasons + 1] = "too new to tell if it sells"
+		elseif demand.sold == 0 then
+			score = score * 0.4
+			reasons[#reasons + 1] = string.format("no sales seen in %d days", math.min(7, demand.tracked))
+		elseif demand.still >= 2 then
+			score = score * 0.6
+			reasons[#reasons + 1] = string.format("cheapest listing unchanged for %d days", demand.still)
+		end
+	end
+
 	if sellThrough then
 		if sellThrough < 0.5 then
 			score = score * (0.4 + sellThrough)

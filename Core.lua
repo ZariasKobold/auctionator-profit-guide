@@ -76,6 +76,9 @@ APG.DEFAULTS = {
 	goal = 0,                -- weekly profit goal in copper (0: none). Set with /apg goal.
 	-- Craft tab filter: only this character's recipes, and professions to hide by name.
 	craft = { mine = true, hide = {} },
+	-- Noise filter on every opportunity tab: hide items with no sign of selling (tracked
+	-- 2+ days, no listings gone), and anything below this confidence (0 to 1).
+	noise = { hideDead = true, minSure = 0 },
 }
 
 -- "12g 50s", "50s", "3g", "120c", or a plain number of gold -> copper (or nil).

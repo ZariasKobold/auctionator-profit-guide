@@ -8,6 +8,11 @@
 --     lowQty = how many are listed at the lowest price,
 --     qty    = total quantity listed,
 --     seen   = time of the latest scan that saw it,
+--     first  = when we first saw it,
+--     changed = when its lowest price or quantity last changed (a listing that never
+--              changes is sitting there unsold),
+--     sold   = { [dayNumber] = units that vanished from the AH that day }: listings drop
+--              when someone buys them (or they expire), so this is a sign of sales,
 --   }
 
 local ADDON, APG = ...
@@ -47,11 +52,18 @@ function History:Record(key, itemID, unit, now, second, lowQty, qty)
 	local m = self:Market(key)
 	local e = m[itemID]
 	if not e then
-		e = { days = {} }
+		e = { days = {}, first = now }
 		m[itemID] = e
 	end
+	e.first = e.first or now
 	local day = self:Day(now)
 	if not e.days[day] or unit < e.days[day] then e.days[day] = unit end
+	-- Fewer listed than last time: some were bought (or expired).
+	if type(qty) == "number" and type(e.qty) == "number" and qty < e.qty then
+		e.sold = e.sold or {}
+		e.sold[day] = (e.sold[day] or 0) + (e.qty - qty)
+	end
+	if e.last ~= unit or (qty and e.qty ~= qty) or not e.changed then e.changed = now end
 	e.last, e.second, e.lowQty, e.qty, e.seen = unit, second, lowQty, qty, now
 	return e
 end
@@ -98,6 +110,22 @@ function History:Volatility(e, days, now)
 	return math.sqrt(sq / #list) / mean
 end
 
+-- Signs of demand: { sold = units gone from the AH in the last 7 days, tracked = days
+-- since we first saw it, still = days its listing hasn't changed }. Nil without an entry.
+function History:Demand(e, now)
+	if not e then return nil end
+	now = now or APG:Now()
+	local today, sold = self:Day(now), 0
+	for d, n in pairs(e.sold or {}) do
+		if d > today - 7 then sold = sold + n end
+	end
+	return {
+		sold = sold,
+		tracked = e.first and (now - e.first) / DAY or 0,
+		still = e.changed and (now - e.changed) / DAY or 0,
+	}
+end
+
 -- Drops days older than the history setting, and items not seen in that time.
 function History:Prune(now)
 	local all = APG.db.history
@@ -108,6 +136,9 @@ function History:Prune(now)
 		for itemID, e in pairs(m) do
 			for d in pairs(e.days) do
 				if d < oldest then e.days[d] = nil end
+			end
+			for d in pairs(e.sold or {}) do
+				if d < oldest then e.sold[d] = nil end
 			end
 			if next(e.days) == nil then m[itemID] = nil end
 		end

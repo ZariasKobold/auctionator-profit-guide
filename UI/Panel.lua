@@ -479,6 +479,11 @@ function Panel:ShowTooltip(row)
 		GameTooltip:AddDoubleLine("Sell", string.format("%s each (%s)", APG:Money(o.sellUnit), o.basis or o.sellWhere or ""), 1, 1, 1, 1, 1, 1)
 	end
 	GameTooltip:AddDoubleLine("Profit", APG:Money(o.profit), 1, 1, 1, 0.2, 1, 0.2)
+	if o.sold and o.sold > 0 then
+		GameTooltip:AddLine(string.format("About %d gone from the AH this week (bought or expired)", o.sold), 0.4, 1, 0.4)
+	elseif o.tracked and o.tracked >= 2 then
+		GameTooltip:AddLine("None gone from the AH this week: may not sell", 1, 0.5, 0.3)
+	end
 	for _, reason in ipairs(o.reasons or {}) do GameTooltip:AddLine("- " .. reason, 0.7, 0.7, 0.7) end
 	GameTooltip:AddLine("Click: search in Auctionator. Shift-click: link.", 0.5, 0.5, 0.5)
 	GameTooltip:Show()
@@ -521,13 +526,33 @@ end
 -- profession and auction house windows. The menu stays open while you tick boxes.
 ------------------------------------------------------------------------------
 
--- Menu entries: { text, checked, radio, heading, onClick }.
+-- Menu entries: { text, checked, radio, heading, onClick }. The noise filter is on every
+-- opportunity tab; the Craft tab adds its recipe choices.
+function Panel:FilterEntries()
+	local noise = APG:Setting("noise")
+	local entries = {
+		{ text = "Noise", heading = true },
+		{ text = "Hide items with no sign of selling", checked = noise.hideDead,
+			onClick = function() noise.hideDead = not noise.hideDead end },
+		{ text = "Minimum Sure", heading = true },
+	}
+	for _, pct in ipairs({ 0, 25, 50, 75 }) do
+		entries[#entries + 1] = { text = pct == 0 and "Any" or (pct .. "% or more"), radio = true,
+			checked = math.floor((noise.minSure or 0) * 100 + 0.5) == pct,
+			onClick = function() noise.minSure = pct / 100 end }
+	end
+	if self.filter == "craft" then
+		for _, e in ipairs(self:CraftFilterEntries()) do entries[#entries + 1] = e end
+	end
+	return entries
+end
+
 function Panel:CraftFilterEntries()
 	local craft = APG:Setting("craft")
 	local P = APG.Professions
 	local mine = P:Mine()
 	local entries = {
-		{ text = "Show", heading = true },
+		{ text = "Recipes", heading = true },
 		{ text = "My recipes (" .. P:CharacterName() .. ")", radio = true, checked = craft.mine,
 			onClick = function() craft.mine = true end },
 		{ text = "All recipes I've seen", radio = true, checked = not craft.mine,
@@ -561,6 +586,15 @@ function Panel:CraftFilterLabel()
 	local hidden = 0
 	for _ in pairs(craft.hide) do hidden = hidden + 1 end
 	return "Filter: " .. (craft.mine and "My recipes" or "All") .. (hidden > 0 and (", " .. hidden .. " hidden") or "")
+end
+
+function Panel:FilterLabel()
+	if self.filter == "craft" then return self:CraftFilterLabel() end
+	local noise = APG:Setting("noise")
+	local parts = {}
+	if noise.hideDead then parts[#parts + 1] = "Selling only" end
+	if (noise.minSure or 0) > 0 then parts[#parts + 1] = string.format("Sure %d%%+", noise.minSure * 100) end
+	return "Filter: " .. (#parts > 0 and table.concat(parts, ", ") or "Everything")
 end
 
 function Panel:BuildMenu()
@@ -601,7 +635,7 @@ function Panel:ShowMenu(owner, entries)
 			if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON) end
 			e.onClick()
 			APG.Analyze:Run()
-			Panel:ShowMenu(owner, Panel:CraftFilterEntries()) -- redraw with the new ticks
+			Panel:ShowMenu(owner, Panel:FilterEntries()) -- redraw with the new ticks
 		end)
 		b:ClearAllPoints()
 		b:SetPoint("TOPLEFT", m, "TOPLEFT", 4, -4 - (i - 1) * 18)
@@ -616,7 +650,7 @@ function Panel:ShowMenu(owner, entries)
 	m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
 	m.owner = owner
 	m:Show()
-	if owner.SetText then owner:SetText(self:CraftFilterLabel()) end
+	if owner.SetText then owner:SetText(self:FilterLabel()) end
 end
 
 function Panel:CloseMenu()
@@ -732,11 +766,11 @@ function Panel:Build()
 			Panel:CloseMenu()
 		else
 			hideTooltip()
-			Panel:ShowMenu(btn, Panel:CraftFilterEntries())
+			Panel:ShowMenu(btn, Panel:FilterEntries())
 		end
 	end)
 	filter:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, { "Filter",
-		"Choose which recipes to show: only the ones this character knows, or every recipe the guide has seen. Untick a profession to hide it." }, true) end)
+		"Hide the noise: items that show no sign of selling (the same listings sit for days and none disappear), or anything below a minimum Sure. On the Craft tab, also choose which recipes to show." }, true) end)
 	filter:SetScript("OnLeave", hideTooltip)
 	self.filterButton = filter
 
@@ -873,9 +907,9 @@ function Panel:Refresh()
 	end
 	self.listButton:SetShown(not ledger)
 	local craftTab = self.filter == "craft"
-	self.filterButton:SetShown(craftTab)
-	self.filterButton:SetText(self:CraftFilterLabel())
-	if not craftTab then self:CloseMenu() end
+	self.filterButton:SetShown(not ledger)
+	self.filterButton:SetText(self:FilterLabel())
+	if ledger then self:CloseMenu() end
 	for tabKey, buttons in pairs(self.viewButtons) do
 		for key, b in pairs(buttons) do
 			b:SetShown(tabKey == self.filter)

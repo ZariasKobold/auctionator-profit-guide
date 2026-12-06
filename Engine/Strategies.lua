@@ -111,6 +111,12 @@ function Strategies.vendorFlip(ctx)
 			local unitCost = v.price / (v.per or 1)
 			local qty = (v.limited and v.limited > 0) and v.limited or stackSize(ctx, itemID)
 			local conf, reasons = confidence(ctx, e, itemID)
+			-- Far above the vendor's price, most buyers just go to the vendor: often a
+			-- hopeful listing rather than a real price.
+			if sell > unitCost * 3 then
+				conf = conf * 0.7
+				reasons[#reasons + 1] = string.format("AH price is %dx the vendor's: buyers may just go to the vendor", sell / unitCost)
+			end
 			local where = v.vendor and (" from " .. v.vendor .. (v.zone and (" (" .. v.zone .. ")") or "")) or " from a vendor"
 			out[#out + 1] = Profit:Finish({
 				strategy = "vendorFlip", itemID = itemID, buyUnit = unitCost, qty = qty,
@@ -229,14 +235,37 @@ end
 -- All finders together, best first
 ------------------------------------------------------------------------------
 
+-- Marks whether an opportunity that sells on the AH shows signs of selling:
+-- o.sold (units gone from the AH this week), o.dead (tracked 2+ days, none gone).
+local function demand(ctx, o)
+	if o.sellWhere == "vendor" or o.strategy == "disenchant" then return end
+	local entries = o.strategy == "factionGap" and ctx.other or ctx.entries
+	local d = APG.History:Demand(entries and entries[o.itemID], ctx.now)
+	if not d then return end
+	o.sold, o.tracked = d.sold, d.tracked
+	o.dead = d.tracked >= 2 and d.sold == 0
+end
+Strategies.Demand = demand
+
+-- The noise filter (APG.db.settings.noise): hide what shows no sign of selling, and
+-- anything below a minimum confidence.
+local function keep(o, noise)
+	if noise.hideDead and o.dead then return false end
+	if (o.confidence or 1) < (noise.minSure or 0) then return false end
+	return true
+end
+Strategies.Keep = keep
+
 function Strategies:FindAll(ctx, only)
 	local all, minProfit = {}, APG:Setting("minProfit")
+	local noise = APG:Setting("noise") or {}
 	for _, name in ipairs(self.ORDER) do
 		if not only or only == name then
 			local ok, found = pcall(self[name], ctx)
 			if ok then
 				for _, o in ipairs(found) do
-					if o.profit >= minProfit then all[#all + 1] = o end
+					demand(ctx, o)
+					if o.profit >= minProfit and keep(o, noise) then all[#all + 1] = o end
 				end
 			elseif APG.Print then
 				APG:Print("%s finder failed: %s", name, tostring(found))

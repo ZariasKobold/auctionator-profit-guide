@@ -2,7 +2,7 @@
 ## Title: Auctionator |cffffd100Profit Guide|r
 ## Notes: Fallback TOC. The game prefers AuctionatorProfitGuide_Forever.toc.
 ## Author: Draconic Designs
-## Version: 0.3.0
+## Version: 0.3.1
 ## X-License: MIT
 ## Dependencies: Auctionator
 ## SavedVariables: AuctionatorProfitGuideDB

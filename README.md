@@ -20,7 +20,9 @@ Everything below is built and covered by tests against a stand-in for the game. 
 | **Gather** | For gathering professions: a farming session tracker (gold per hour), what's worth gathering at your skill, and whether to sell gathered materials raw or craft them first. |
 | **Faction gap** | Cheaper at this house than at the other one (faction vs neutral), after the other house's cut. |
 
-Every opportunity shows cost, profit, return on investment, and a **confidence** score: how fresh the prices are, how many days of history there are, how much the price swings, and how often your own listings of it sell.
+Every opportunity shows cost, profit, return on investment, and a **confidence** (Sure) score: how fresh the prices are, how many days of history there are, how much the price swings, whether it actually sells, and how often your own listings of it sell.
+
+**Does it actually sell?** The AH doesn't report sales, so the guide watches for signs: when fewer of an item are listed than at the last scan, some were bought (or expired). An item where nothing disappears for days, or the same cheapest listing just sits there, is probably a hopeful listing nobody buys, and its Sure drops. The **Filter** button on every opportunity tab hides items with no sign of selling (on by default, once an item has 2 days of scans) and can set a minimum Sure.
 
 ## How to use it
 

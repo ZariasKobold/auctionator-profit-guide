@@ -48,10 +48,12 @@ class EngineTestCase(unittest.TestCase):
         return self.lua.eval("function(APG, ...) " + code + " end")(self.apg, *args)
 
     def record(self, item, prices, key="Forever Alliance", second=None, low_qty=1, qty=10):
-        """Records one price per day, ending today (day 100)."""
+        """Records one price per day, ending today (day 100). One fewer is listed each day,
+        so the item shows signs of selling."""
         for i, price in enumerate(prices):
-            day = 100 - (len(prices) - 1 - i)
-            self.apg.History.Record(self.apg.History, key, item, price, day * DAY + 3600, second, low_qty, qty)
+            back = len(prices) - 1 - i
+            day = 100 - back
+            self.apg.History.Record(self.apg.History, key, item, price, day * DAY + 3600, second, low_qty, qty + back)
 
     def ctx(self, **extra):
         c = self.apg.Analyze.Context(self.apg.Analyze, NOW)
@@ -460,6 +462,35 @@ class UITests(EngineTestCase):
         lines = [tuple(to_py(l)) for l in to_py(self.apg.Tooltip.Lines(self.apg.Tooltip, 1, NOW))]
         self.assertIn(("Usual price (7 days)", "1s"), lines)
         self.assertIn(("Price swings", "steady"), lines)
+
+
+class DemandTests(EngineTestCase):
+    def test_sales_signs_and_noise_filter(self):
+        H, S = self.apg.History, self.apg.Strategies
+        key = "Forever Alliance"
+        # Item 3: listings vanish (10 -> 7), so it sells. Item 1: the same 5 sit for 3 days.
+        H.Record(H, key, 3, 100, NOW - 3 * DAY, None, None, 10)
+        H.Record(H, key, 3, 100, NOW - 1 * DAY, None, None, 7)
+        H.Record(H, key, 1, 100, NOW - 3 * DAY, None, None, 5)
+        H.Record(H, key, 1, 100, NOW, None, None, 5)
+        d3 = to_py(H.Demand(H, H.Get(H, key, 3), NOW))
+        d1 = to_py(H.Demand(H, H.Get(H, key, 1), NOW))
+        self.assertEqual(d3["sold"], 3)
+        self.assertEqual(d1["sold"], 0)
+        self.assertAlmostEqual(d1["still"], 3)  # price and quantity unchanged since the first scan
+        conf, reasons = self.apg.Profit.Confidence(self.apg.Profit, H.Get(H, key, 1), NOW)
+        self.assertTrue(any("no sales seen" in r for r in to_py(reasons)))
+        # The filter hides the dead one, keeps the live one.
+        ctx = self.ctx()
+        dead = self.lua.eval("{ itemID = 1, sellWhere = 'ah', strategy = 'vendorFlip', confidence = 0.9 }")
+        live = self.lua.eval("{ itemID = 3, sellWhere = 'ah', strategy = 'vendorFlip', confidence = 0.9 }")
+        S.Demand(ctx, dead)
+        S.Demand(ctx, live)
+        noise = self.lua.eval("{ hideDead = true, minSure = 0 }")
+        self.assertFalse(S.Keep(dead, noise))
+        self.assertTrue(S.Keep(live, noise))
+        noise.minSure = 0.95
+        self.assertFalse(S.Keep(live, noise))
 
 
 class FarmTests(EngineTestCase):
