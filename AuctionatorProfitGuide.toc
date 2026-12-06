@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Auctionator |cffffd100Profit Guide|r
+## Notes: Fallback TOC. The game prefers AuctionatorProfitGuide_Forever.toc.
+## Author: Draconic Designs
+## Version: 0.0.1
+## X-License: MIT
+## Dependencies: Auctionator
+## SavedVariables: AuctionatorProfitGuideDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_01
+## Category: Auctions
+
+Core.lua
+Probe.lua
