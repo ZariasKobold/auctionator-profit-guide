@@ -64,6 +64,7 @@ The **Gather** tab has four views:
 - **Worth farming:** what your gathering professions can gather at your skill, by AH price, with how many are listed. Things you can't gather yet are greyed out. Items you loot while farming are added.
 - **Raw or craft:** for gathered materials that go into a recipe you know, what one is worth sold raw vs crafted (the finished item minus the other materials).
 - **History:** your best zones by gold per hour, and recent sessions. Click a session to open its report again.
+- **Dungeons:** with [Adventure Guide Forever](https://github.com/ZariasKobold/adventure-guide-forever) installed, every dungeon ranked by what its boss drops are worth per run (drop chance times price; soulbound items at vendor price), next to your own average from farming sessions there. Dungeons outside your level are greyed. Click one to open it in the Adventure Guide.
 
 The gathering lists (`Data/Gather.lua`) are the classic ones; Forever may differ.
 
@@ -74,6 +75,10 @@ Hover over a column header for its meaning; click it to sort (click again to fli
 ## The probe
 
 Before trusting the numbers, run `/apg probe`, then do each step it lists: open a faction AH and a neutral one, run a full scan, talk to a vendor, open a mailbox, open a profession window. `/apg probe` again shows the checklist, and `/reload` saves the results to `WTF\Account\<account>\SavedVariables\AuctionatorProfitGuide.lua`.
+
+## For other addons
+
+`AuctionatorProfitGuideAPI.ItemValue(itemID)` returns what an item is worth to sell (copper), where (`"ah"` or `"vendor"`), and a note (`"new"`: AH price unproven; `"slow"`: no sign the AH buys it, so it's the vendor price). Adventure Guide Forever uses it to value dungeon loot.
 
 ## Item data from Wowhead (optional)
 

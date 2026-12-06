@@ -19,7 +19,7 @@ TOC = ADDON_DIR / f"{ADDON}_Forever.toc"
 FALLBACK_TOC = ADDON_DIR / f"{ADDON}.toc"
 
 # Globals the addon is allowed to create (see the header of Core.lua).
-ALLOWED_GLOBALS = {"SLASH_AUCTIONATORPROFITGUIDE1", "SLASH_AUCTIONATORPROFITGUIDE2"}
+ALLOWED_GLOBALS = {"SLASH_AUCTIONATORPROFITGUIDE1", "SLASH_AUCTIONATORPROFITGUIDE2", "AuctionatorProfitGuideAPI"}
 
 # Minimal WoW API. Frames remember their events and scripts so tests can fire events.
 # SECRET stands in for a secret value: issecretvalue says yes, and the addon must never store it.

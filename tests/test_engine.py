@@ -523,6 +523,46 @@ class DemandValueTests(EngineTestCase):
         self.assertEqual(tuple(F.UnitValue(F, 5))[:2], (950, "ah"))
 
 
+class APITests(EngineTestCase):
+    def test_item_value_api(self):
+        api = self.lua.globals().AuctionatorProfitGuideAPI
+        self.assertEqual(api.version, 1)
+        self.record(4, [1000] * 3)
+        self.assertEqual(tuple(api.ItemValue(4))[:2], (950, "ah"))
+        self.assertEqual(tuple(api.ItemValue(7))[:2], (81, "vendor"))  # a grey
+        self.assertIsNone(api.ItemValue("x"))
+
+
+class DungeonTests(EngineTestCase):
+    def test_dungeons_view(self):
+        P = self.apg.Panel
+        rows = to_py(P.GatherDungeons(P)["rows"])
+        self.assertIn("Adventure Guide Forever", to_py(rows[0]["cells"])["name"])
+        self.lua.execute("""
+            OPENED = nil
+            UnitLevel = function() return 20 end
+            AdventureGuideForeverAPI = {
+              Instances = function() return {
+                { key = "dm", name = "The Deadmines", minLevel = 17, maxLevel = 26 },
+                { key = "sm", name = "Scarlet Monastery", minLevel = 30, maxLevel = 40 },
+              } end,
+              LootValue = function(key)
+                return { total = key == "dm" and 5000 or 9000, pending = 0,
+                  bosses = { { name = "Boss", value = 5000 } } }
+              end,
+              Open = function(key) OPENED = key end,
+            }""")
+        self.db.farm = self.lua.eval("{ sessions = { { zone = 'The Deadmines', value = 7000, start = 0, stop = 600, items = {} } }, seen = {} }")
+        rows = to_py(P.GatherDungeons(P)["rows"])
+        names = [to_py(r["cells"])["name"] for r in rows]
+        self.assertEqual(names, ["Scarlet Monastery", "The Deadmines"])  # most valuable first
+        dm = to_py(rows[1]["cells"])
+        self.assertEqual((dm["total"], dm["profit"], dm["confidence"]), ("50s", "70s", "1"))
+        self.assertEqual(rows[0]["color"], "dim")  # level 30-40, you're 20
+        rows[1]["onClick"]()
+        self.assertEqual(self.lua.globals().OPENED, "dm")
+
+
 class SortTests(EngineTestCase):
     def test_sort_rows_and_header_clicks(self):
         P = self.apg.Panel

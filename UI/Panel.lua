@@ -121,6 +121,8 @@ Panel.GATHER_VIEWS = {
 		"For materials you gather that go into a recipe you know: what each one is worth sold raw, and worth crafted (the finished item minus the other materials)." } },
 	{ key = "history", label = "History", tip = { "Farming history",
 		"Your best zones by gold per hour, and your recent sessions." } },
+	{ key = "dungeons", label = "Dungeons", tip = { "Dungeons to farm",
+		"Every dungeon ranked by what its boss drops are worth per run (drop chance times price), from Adventure Guide Forever's loot tables. Tradeable items at their AH value, soulbound at vendor. Your own farming sessions inside a dungeon show next to it. Click one to open it in the Adventure Guide." } },
 }
 
 -- Tabs that show views (buttons along the bottom) instead of opportunities.
@@ -279,6 +281,7 @@ function Panel:ViewData(now)
 		if v == "worth" then return self:GatherWorth() end
 		if v == "rawcraft" then return self:GatherRawCraft() end
 		if v == "history" then return self:GatherHistory(now) end
+		if v == "dungeons" then return self:GatherDungeons() end
 		return self:GatherSession(now)
 	end
 	if v == "strategies" then return self:LedgerStrategies() end
@@ -326,7 +329,11 @@ end
 
 -- Which sort context the current tab uses, or nil if it can't be sorted.
 function Panel:SortContext()
-	if self.filter == "gather" then return self.view.gather == "session" and "gather:session" or nil end
+	if self.filter == "gather" then
+		local v = self.view.gather
+		if v == "session" or v == "dungeons" then return "gather:" .. v end
+		return nil
+	end
 	if self.VIEWS[self.filter] then return nil end
 	return self.filter
 end
@@ -466,6 +473,70 @@ function Panel:GatherRawCraft()
 	return { headers = { name = "Material", strategy = "Best craft", each = "Raw each", total = "Crafted", profit = "Gain each", confidence = "Do" }, rows = rows }
 end
 
+-- Every dungeon by boss-loot value per run (Adventure Guide Forever's API), with your own
+-- farming sessions there.
+function Panel:GatherDungeons()
+	local headers = { name = "Dungeon", strategy = "Levels", total = "Boss loot", profit = "Your avg", confidence = "Runs" }
+	local api = AdventureGuideForeverAPI
+	if type(api) ~= "table" or type(api.Instances) ~= "function" then
+		return { headers = headers, rows = {
+			wide("This needs Adventure Guide Forever (it has every dungeon's loot table).", ""),
+			wide("Install it and this lists each dungeon's loot value per run.", ""),
+		} }
+	end
+	-- Your sessions, by zone (a dungeon's zone name is the dungeon's name).
+	local mine = {}
+	for _, s in ipairs(APG.Farm:Data().sessions) do
+		local z = s.zone
+		if z then
+			local m = mine[z] or { value = 0, runs = 0 }
+			mine[z] = m
+			m.value, m.runs = m.value + (s.value or 0), m.runs + 1
+		end
+	end
+	local level = APG:Number(UnitLevel and select(2, pcall(UnitLevel, "player"))) or 0
+	local list = {}
+	local ok, instances = pcall(api.Instances)
+	for _, inst in ipairs(ok and instances or {}) do
+		local okV, v = pcall(api.LootValue, inst.key)
+		if okV and type(v) == "table" and (v.total or 0) > 0 then
+			local m = mine[inst.name]
+			list[#list + 1] = { key = inst.key, name = inst.name, min = inst.minLevel or 0, max = inst.maxLevel or 0,
+				raid = inst.isRaid, value = v.total, pending = v.pending or 0, bosses = v.bosses,
+				avg = m and m.value / m.runs or nil, runs = m and m.runs or 0,
+				fits = level > 0 and level >= (inst.minLevel or 0) - 2 and level <= (inst.maxLevel or 99) + 5 }
+		end
+	end
+	self:SortRows("gather:dungeons", list, {
+		name = function(d) return d.name end,
+		strategy = function(d) return d.min end,
+		total = function(d) return d.value end,
+		profit = function(d) return d.avg or 0 end,
+		confidence = function(d) return d.runs end,
+	}, "total")
+	local rows = {}
+	for _, d in ipairs(list) do
+		local tip = { d.name, string.format("About %s per full clear from boss drops.", money(d.value)) }
+		for i = 1, math.min(3, #d.bosses) do
+			local b = d.bosses[i]
+			if b.value > 0 then tip[#tip + 1] = string.format("%s: %s", b.name, money(b.value)) end
+		end
+		if d.pending > 0 then tip[#tip + 1] = string.format("|cff888888%d items still loading|r", d.pending) end
+		tip[#tip + 1] = "|cff888888Click to open it in the Adventure Guide.|r"
+		local key = d.key
+		rows[#rows + 1] = { cells = {
+			name = d.name .. (d.raid and " (raid)" or ""),
+			strategy = d.min == d.max and tostring(d.min) or (d.min .. "-" .. d.max),
+			total = money(d.value),
+			profit = d.avg and money(d.avg) or "-",
+			confidence = d.runs > 0 and tostring(d.runs) or "",
+		}, color = (level > 0 and not d.fits) and "dim" or nil, tipLines = tip,
+			onClick = function() pcall(api.Open, key) end }
+	end
+	if #rows == 0 then rows[1] = wide("No loot values yet (item data may still be loading; try again in a moment).", "") end
+	return { headers = headers, rows = rows }
+end
+
 function Panel:GatherHistory()
 	local Farm = APG.Farm
 	local rows = { heading("Best zones (gold per hour)") }
@@ -570,6 +641,11 @@ function Panel:ShowTooltip(row)
 			local info = APG.Items:Get(e.itemID)
 			GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
 			if info and info.link then GameTooltip:SetHyperlink(info.link) else GameTooltip:SetText(APG.Items:Name(e.itemID)) end
+			GameTooltip:Show()
+		elseif e.tipLines then
+			GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+			GameTooltip:SetText(e.tipLines[1], 1, 0.82, 0)
+			for i = 2, #e.tipLines do GameTooltip:AddLine(e.tipLines[i], 1, 1, 1, true) end
 			GameTooltip:Show()
 		elseif e.tip then
 			GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
@@ -897,10 +973,12 @@ function Panel:Build()
 	self.viewButtons = {}
 	for tabKey, views in pairs(self.VIEWS) do
 		self.viewButtons[tabKey] = {}
+		-- Five views leave room for the farming button on the right.
+		local w = #views > 4 and 86 or 92
 		for i, view in ipairs(views) do
 			local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-			b:SetSize(92, 22)
-			b:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12 + (i - 1) * 94, 10)
+			b:SetSize(w, 22)
+			b:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12 + (i - 1) * (w + 2), 10)
 			b:SetText(view.label)
 			b:SetScript("OnClick", function()
 				Panel.view[tabKey], Panel.offset = view.key, 0

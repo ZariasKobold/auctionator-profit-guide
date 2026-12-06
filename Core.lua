@@ -5,6 +5,7 @@
 --   AuctionatorProfitGuideDB                       saved variables
 --   SLASH_AUCTIONATORPROFITGUIDE1/2, SlashCmdList  the /apg command
 --   AuctionatorProfitGuideFrame                    the Profit panel (named so Escape closes it)
+--   AuctionatorProfitGuideAPI                      read-only price API for other addons (API.lua)
 
 local ADDON, APG = ...
 
