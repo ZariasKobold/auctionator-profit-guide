@@ -299,6 +299,64 @@ end
 
 -- The running session, or a finished session's report (Panel.farmSession picks which;
 -- nil means the running one, or else the latest).
+------------------------------------------------------------------------------
+-- Sorting: click a column header. Panel.sortBy[context] = { key, desc }.
+------------------------------------------------------------------------------
+
+Panel.sortBy = {}
+
+-- Sorts list in place by the chosen column (or defaultKey, biggest first). getters maps
+-- column -> function(row) returning a number or string.
+function Panel:SortRows(context, list, getters, defaultKey)
+	local choice = self.sortBy[context]
+	local key = choice and getters[choice.key] and choice.key or defaultKey
+	if not key then return list end
+	local get = getters[key]
+	local desc = true
+	if choice and choice.key == key then desc = choice.desc end
+	table.sort(list, function(a, b)
+		local x, y = get(a), get(b)
+		if type(x) ~= type(y) then x, y = tostring(x), tostring(y) end
+		if x == y then return false end
+		if desc then return x > y end
+		return x < y
+	end)
+	return list
+end
+
+-- Which sort context the current tab uses, or nil if it can't be sorted.
+function Panel:SortContext()
+	if self.filter == "gather" then return self.view.gather == "session" and "gather:session" or nil end
+	if self.VIEWS[self.filter] then return nil end
+	return self.filter
+end
+
+-- A header was clicked: sort by it, or flip the order if it already is.
+function Panel:SortBy(key)
+	local context = self:SortContext()
+	if not context then return end
+	local choice = self.sortBy[context]
+	if choice and choice.key == key then
+		choice.desc = not choice.desc
+	else
+		-- Names read best A to Z; numbers biggest first.
+		self.sortBy[context] = { key = key, desc = not (key == "name" or key == "strategy") }
+	end
+	self.offset = 0
+	self:Refresh()
+end
+
+-- Opportunity columns, for sorting.
+Panel.OPPORTUNITY_SORT = {
+	name = function(o) return APG.Items:Name(o.itemID) end,
+	strategy = function(o) return APG.Strategies.NAMES[o.strategy] or o.strategy end,
+	each = function(o) return o.buyUnit or 0 end,
+	total = function(o) return o.cost or 0 end,
+	profit = function(o) return o.profit or 0 end,
+	roi = function(o) return o.roi or 0 end,
+	confidence = function(o) return o.confidence or 0 end,
+}
+
 function Panel:GatherSession(now)
 	now = now or APG:Now()
 	local Farm = APG.Farm
@@ -308,7 +366,7 @@ function Panel:GatherSession(now)
 		s, live = sessions[self.farmSession or #sessions], false
 	end
 	local rows = {}
-	local headers = { name = "Loot", strategy = "Sell to", each = "Each", total = "Worth" }
+	local headers = { name = "Loot", strategy = "Sell to", each = "Each", total = "Worth", profit = "If vendored" }
 	if not s then
 		rows[#rows + 1] = wide("Press |cffffd100Start farming|r, then go gather. Everything you loot is counted.", "")
 		rows[#rows + 1] = wide("Or type /apg farm, or right-click Profit Guide in the minimap's addons menu.", "")
@@ -325,30 +383,54 @@ function Panel:GatherSession(now)
 		end
 		rows[#rows + 1] = wide(GOLD:format("Session report") .. string.format(": %s%s, %s", st.zone or "?", when, minutes(st.secs)), "")
 	end
-	rows[#rows + 1] = wide("Loot worth (AH after cut, or vendor)", money(st.value - (s.coin or 0)))
-	if (s.coin or 0) > 0 then rows[#rows + 1] = wide("Coin looted", money(s.coin)) end
-	rows[#rows + 1] = wide(GOLD:format("Total") .. (st.perHour and ("  |  " .. GOLD:format("gold per hour") .. " " .. money(st.perHour)) or ""),
-		money(st.value))
+	-- Two columns: the best price per item (AH after the cut, or vendor), and the
+	-- guaranteed floor if everything went to a vendor.
+	local function pair(label, best, floor)
+		rows[#rows + 1] = { cells = { name = label, total = best, profit = floor }, labelWidth = 255 }
+	end
+	pair("Loot", money(st.value - (s.coin or 0)), money(st.vendor - (s.coin or 0)))
+	if (s.coin or 0) > 0 then pair("Coin looted", money(s.coin), money(s.coin)) end
+	pair(GOLD:format("Total"), money(st.value), money(st.vendor))
+	pair(GOLD:format("Gold per hour"), st.perHour and money(st.perHour) or "after 1 min",
+		st.vendorPerHour and money(st.vendorPerHour) or "")
 	if st.unpriced > 0 then rows[#rows + 1] = wide(string.format("|cff888888%d items have no price yet (scan the AH)|r", st.unpriced), "") end
+	local key, cut = APG.Market:Key(), APG.Market:Cut()
 	local items = {}
 	for itemID, qty in pairs(s.items) do
-		local unit, where
+		local unit, where, vendor
 		-- A finished session uses the prices from when it ended (older ones: today's).
 		local p = not live and s.prices and s.prices[itemID]
-		if p then unit, where = p.unit, p.where else unit, where = Farm:UnitValue(itemID) end
-		items[#items + 1] = { item = itemID, qty = qty, unit = unit, where = where, worth = unit and unit * qty or 0 }
+		if p then
+			unit, where, vendor = p.unit, p.where, p.vendor
+		else
+			unit, where = Farm:UnitValue(itemID)
+			vendor = APG.Items:VendorSell(itemID)
+		end
+		-- No sign it sells (2+ days of scans, none gone): the AH price is a hope.
+		local d = where == "ah" and APG.History:Demand(APG.History:Get(key, itemID), now)
+		local slow = d and d.tracked >= 2 and d.sold == 0
+		items[#items + 1] = { item = itemID, qty = qty, unit = unit, where = where, slow = slow,
+			worth = unit and unit * qty or 0, vendorWorth = (vendor or 0) * qty,
+			name = APG.Items:Name(itemID) }
 	end
-	table.sort(items, function(a, b) return a.worth > b.worth end)
+	self:SortRows("gather:session", items, {
+		name = function(it) return it.name end,
+		strategy = function(it) return (it.where or "") .. (it.slow and "?" or "") end,
+		each = function(it) return it.unit or 0 end,
+		total = function(it) return it.worth end,
+		profit = function(it) return it.vendorWorth end,
+	}, "total")
 	for _, it in ipairs(items) do
 		rows[#rows + 1] = { cells = {
-			name = APG.Items:Name(it.item) .. (it.qty > 1 and (" x" .. it.qty) or ""),
-			strategy = it.where == "ah" and "AH" or it.where == "vendor" and "Vendor" or "?",
+			name = it.name .. (it.qty > 1 and (" x" .. it.qty) or ""),
+			strategy = it.where == "ah" and (it.slow and "AH (slow)" or "AH") or it.where == "vendor" and "Vendor" or "?",
 			each = it.unit and money(it.unit) or "?",
 			total = it.unit and money(it.worth) or "?",
-		}, itemID = it.item }
+			profit = it.vendorWorth > 0 and money(it.vendorWorth) or "-",
+		}, itemID = it.item, color = it.slow and "warn" or nil }
 	end
 	if #items == 0 then rows[#rows + 1] = wide("No loot recorded.", "") end
-	return { headers = headers, rows = rows }
+	return { headers = headers, rows = rows, sort = "gather:session" }
 end
 
 function Panel:GatherWorth()
@@ -743,11 +825,15 @@ function Panel:Build()
 		local h = text(hover, "OVERLAY", "GameFontNormalSmall", col[4])
 		h:SetAllPoints()
 		hover:SetScript("OnEnter", function(frame)
-			if Panel.filter == "ledger" then return end
+			if Panel.VIEWS[Panel.filter] then
+				if Panel:SortContext() then Panel:ShowHelp(frame, { "Sort", "Click to sort by this column; click again to flip the order." }) end
+				return
+			end
 			local info = Panel.HEADERS[key]
-			Panel:ShowHelp(frame, { info[2], info[3] })
+			Panel:ShowHelp(frame, { info[2], info[3], "|cff888888Click to sort by this column; click again to flip the order.|r" })
 		end)
 		hover:SetScript("OnLeave", hideTooltip)
+		hover:SetScript("OnMouseDown", function() Panel:SortBy(key) end)
 		self.headers[key] = h
 	end
 
@@ -935,11 +1021,20 @@ function Panel:Refresh()
 	local ledger = self.VIEWS[self.filter] ~= nil -- a tab with views (Ledger, Gather)
 	local view = ledger and self:ViewData() or nil
 	local list = ledger and view.rows or self:List()
+	local sortContext = self:SortContext()
+	if not ledger and self.sortBy[sortContext] then
+		local copy = {}
+		for i, o in ipairs(list) do copy[i] = o end
+		list = self:SortRows(sortContext, copy, self.OPPORTUNITY_SORT)
+	end
 	self.count = #list
 	self.status:SetText(self:Status())
 	for _, col in ipairs(COLUMNS) do
 		local key = col[1]
-		self.headers[key]:SetText(ledger and (view.headers[key] or "") or self.HEADERS[key][1])
+		local label = ledger and (view.headers[key] or "") or self.HEADERS[key][1]
+		local choice = sortContext and self.sortBy[sortContext]
+		if choice and choice.key == key and label ~= "" then label = label .. (choice.desc and " v" or " ^") end
+		self.headers[key]:SetText(label)
 	end
 	self.listButton:SetShown(not ledger)
 	local craftTab = self.filter == "craft"
@@ -969,7 +1064,7 @@ function Panel:Refresh()
 			row:Show()
 			row.entry = entry
 			row.icon:Hide()
-			row.cells.name:SetWidth(entry.wide and WIDE_WIDTH or NAME_WIDTH)
+			row.cells.name:SetWidth(entry.labelWidth or (entry.wide and WIDE_WIDTH or NAME_WIDTH))
 			local color = COLORS[entry.color] or { 1, 1, 1 }
 			for key, cell in pairs(row.cells) do
 				cell:SetText(entry.cells[key] or "")

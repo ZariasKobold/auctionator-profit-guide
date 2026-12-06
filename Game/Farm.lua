@@ -50,7 +50,8 @@ function Farm:Stop(now)
 	s.prices = {}
 	for itemID in pairs(s.items) do
 		local unit, where = self:UnitValue(itemID)
-		if unit then s.prices[itemID] = { unit = unit, where = where } end
+		local vendor = APG.Items:VendorSell(itemID)
+		if unit or vendor then s.prices[itemID] = { unit = unit, where = where, vendor = vendor } end
 	end
 	f.sessions[#f.sessions + 1] = s
 	while #f.sessions > MAX_SESSIONS do table.remove(f.sessions, 1) end
@@ -107,7 +108,21 @@ function Farm:Value(items)
 	return total, unpriced
 end
 
--- A session's numbers: { secs, value, perHour, zone, unpriced }. Live for the running one.
+-- What a vendor would pay for a session's loot (stored prices for finished sessions).
+function Farm:VendorValue(s)
+	local total = 0
+	for itemID, qty in pairs(s.items or {}) do
+		local p = s.stop and s.prices and s.prices[itemID]
+		local unit = p and p.vendor
+		if not p then unit = APG.Items:VendorSell(itemID) end
+		total = total + (unit or 0) * qty
+	end
+	return total
+end
+
+-- A session's numbers: { secs, value, perHour, vendor, vendorPerHour, zone, unpriced }:
+-- value is the best of AH (after the cut) or vendor per item; vendor is the guaranteed
+-- floor if everything went to a vendor. Both include coin. Live for the running one.
 function Farm:Stats(s, now)
 	local stop = s.stop or now or APG:Now()
 	local secs = math.max(0, stop - s.start)
@@ -116,10 +131,13 @@ function Farm:Stats(s, now)
 		value, unpriced = self:Value(s.items)
 		value = value + (s.coin or 0)
 	end
+	local vendor = self:VendorValue(s) + (s.coin or 0)
 	return {
 		secs = secs,
 		value = value,
 		perHour = secs >= 60 and value / secs * HOUR or nil,
+		vendor = vendor,
+		vendorPerHour = secs >= 60 and vendor / secs * HOUR or nil,
 		zone = self:MainZone(s),
 		unpriced = unpriced,
 	}

@@ -60,7 +60,7 @@ Purchases are recorded when they were one of the addon's opportunities: AH purch
 
 The **Gather** tab has four views:
 
-- **Session:** start a session wherever you are: `/apg farm`, right-click **Profit Guide** in the addons menu by the minimap, or **Start farming** on this tab. A small tracker box shows your loot and gold per hour while you farm (drag it anywhere; **Stop** ends the session and opens its report: zone, time, total, gold per hour, and every item with its value). Go skin, mine, pick herbs, or fish, and press **Stop farming** when you're done. Everything you loot (and coin) is added up at its AH value after the cut, or its vendor price if that's more, with your gold per hour.
+- **Session:** start a session wherever you are: `/apg farm`, right-click **Profit Guide** in the addons menu by the minimap, or **Start farming** on this tab. A small tracker box shows your loot and gold per hour while you farm (drag it anywhere; **Stop** ends the session and opens its report: zone, time, and every item with its value). The report shows two totals and two gold-per-hour figures: **Worth** (each item at the better of AH after the cut or vendor) and **If vendored** (the guaranteed floor). Items the AH shows no sign of buying are marked "AH (slow)". Go skin, mine, pick herbs, or fish, and press **Stop farming** when you're done. Everything you loot (and coin) is added up at its AH value after the cut, or its vendor price if that's more, with your gold per hour.
 - **Worth farming:** what your gathering professions can gather at your skill, by AH price, with how many are listed. Things you can't gather yet are greyed out. Items you loot while farming are added.
 - **Raw or craft:** for gathered materials that go into a recipe you know, what one is worth sold raw vs crafted (the finished item minus the other materials).
 - **History:** your best zones by gold per hour, and recent sessions. Click a session to open its report again.
@@ -69,7 +69,7 @@ The gathering lists (`Data/Gather.lua`) are the classic ones; Forever may differ
 
 ### Reading the opportunity columns
 
-Hover over a column header for its meaning. In short: **Each** is the price of one, **Total cost** is what buying the whole amount (the "x4" after the name) costs, **Profit** is what you keep after selling and the AH cut, **ROI** is profit as a share of the total cost, and **Sure** is how much to trust the numbers.
+Hover over a column header for its meaning; click it to sort (click again to flip the order). The farming report sorts the same way. In short: **Each** is the price of one, **Total cost** is what buying the whole amount (the "x4" after the name) costs, **Profit** is what you keep after selling and the AH cut, **ROI** is profit as a share of the total cost, and **Sure** is how much to trust the numbers.
 
 ## The probe
 

@@ -2,7 +2,7 @@
 ## Title: Auctionator |cffffd100Profit Guide|r
 ## Notes: Finds things to buy and resell for a profit, on top of Auctionator: vendor snipes, underpriced listings, vendor flips, crafting, disenchanting, gathering. Open with /apg.
 ## Author: Draconic Designs
-## Version: 0.3.3
+## Version: 0.3.4
 ## X-License: MIT
 ## Dependencies: Auctionator
 ## SavedVariables: AuctionatorProfitGuideDB

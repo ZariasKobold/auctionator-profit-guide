@@ -493,6 +493,30 @@ class DemandTests(EngineTestCase):
         self.assertFalse(S.Keep(live, noise))
 
 
+class SortTests(EngineTestCase):
+    def test_sort_rows_and_header_clicks(self):
+        P = self.apg.Panel
+        rows = self.lua.eval("{ { n = 'b', v = 2 }, { n = 'a', v = 3 }, { n = 'c', v = 1 } }")
+        getters = self.lua.eval("{ name = function(r) return r.n end, total = function(r) return r.v end }")
+        P.SortRows(P, "test", rows, getters, "total")
+        self.assertEqual([to_py(r)["v"] for r in to_py(rows)], [3, 2, 1])
+        P.sortBy["test"] = self.lua.eval("{ key = 'name', desc = false }")
+        P.SortRows(P, "test", rows, getters, "total")
+        self.assertEqual([to_py(r)["n"] for r in to_py(rows)], ["a", "b", "c"])
+        # Clicking a header on an opportunity tab sorts; clicking again flips it.
+        self.lua.globals().SlashCmdList.AUCTIONATORPROFITGUIDE("")
+        P.filter = "all"
+        P.SortBy(P, "profit")
+        self.assertTrue(P.sortBy["all"]["desc"])
+        P.SortBy(P, "profit")
+        self.assertFalse(P.sortBy["all"]["desc"])
+        P.SortBy(P, "name")
+        self.assertFalse(P.sortBy["all"]["desc"])  # names start A to Z
+        # Views other than the session report don't sort.
+        P.filter = "ledger"
+        self.assertIsNone(P.SortContext(P))
+
+
 class FarmTests(EngineTestCase):
     def test_session_loot_coin_and_gold_per_hour(self):
         F = self.apg.Farm
@@ -532,6 +556,9 @@ class FarmTests(EngineTestCase):
         texts = [to_py(r["cells"]).get("name", "") for r in report["rows"]]
         self.assertTrue(any("Session report" in t for t in texts))
         self.assertTrue(any("Linen Cloth x4" in t for t in texts))
+        cells = [to_py(r["cells"]) for r in report["rows"]]
+        total = next(c for c in cells if "Total" in c.get("name", ""))
+        self.assertEqual((total["total"], total["profit"]), ("6s 30c", "3s 2c"))
         history = P.GatherHistory(P)
         clickable = [r for r in to_py(history["rows"]) if r.get("onClick") is not None]
         self.assertEqual(len(clickable), 1)
@@ -541,6 +568,8 @@ class FarmTests(EngineTestCase):
         st = to_py(F.Stats(F, done))
         self.assertAlmostEqual(st["value"], 4 * 95 + 250)
         self.assertAlmostEqual(st["perHour"], (4 * 95 + 250) * 2)
+        self.assertAlmostEqual(st["vendor"], 4 * 13 + 250)  # Linen Cloth's vendor price is 13c
+        self.assertAlmostEqual(st["vendorPerHour"], (4 * 13 + 250) * 2)
         self.assertIsNone(F.Current(F))
         self.assertEqual(len(to_py(F.Zones(F))), 1)
         # Loot outside a session isn't counted.
