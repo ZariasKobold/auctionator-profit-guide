@@ -370,6 +370,9 @@ class UITests(EngineTestCase):
         for tab in to_py(P.TABS):
             P.filter = tab["key"]
             P.Refresh(P)
+            tip = to_py(tab["tip"])
+            self.assertGreaterEqual(len(tip), 2, tab["key"])  # every tab explains itself
+        self.run_lua("for _, t in ipairs(APG.Panel.TABS) do APG.Panel:ShowHelp(APG.Panel.tabs[t.key], t.tip) end")
         row = to_py(P.RowData(P, self.apg.opportunities[1]))
         self.assertEqual(row["name"], "Copper Bar x4")
         self.assertEqual(row["strategy"], "Underpriced")

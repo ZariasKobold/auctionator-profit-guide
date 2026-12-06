@@ -16,16 +16,26 @@ Panel.filter = "all"   -- "all", a strategy name, "plan", or "ledger"
 Panel.offset = 0
 Panel.attached = false
 
+-- tip: what the tab shows, for its tooltip (first line is the title).
 Panel.TABS = {
-	{ key = "all", label = "All" },
-	{ key = "snipe", label = "Snipes" },
-	{ key = "underpriced", label = "Cheap" },
-	{ key = "vendorFlip", label = "Vendor" },
-	{ key = "craft", label = "Craft" },
-	{ key = "disenchant", label = "DE" },
-	{ key = "factionGap", label = "Gap" },
-	{ key = "plan", label = "Plan" },
-	{ key = "ledger", label = "Ledger" },
+	{ key = "all", label = "All", tip = { "All opportunities",
+		"Every strategy together, best first. Ranked by profit times how sure the numbers are." } },
+	{ key = "snipe", label = "Snipes", tip = { "Vendor snipes",
+		"AH listings cheaper than a vendor pays for them. Buy, then sell to any vendor. Almost no risk." } },
+	{ key = "underpriced", label = "Cheap", tip = { "Underpriced",
+		"The cheapest listing is well below the item's usual price. Buy and relist. Needs a few days of scans." } },
+	{ key = "vendorFlip", label = "Vendor", tip = { "Vendor to AH",
+		"Things vendors sell that go for more on the AH. Vendors you visit are learned automatically." } },
+	{ key = "craft", label = "Craft", tip = { "Crafting",
+		"Recipes you know where the materials cost less than the finished item sells for. Open your profession window once so it learns them." } },
+	{ key = "disenchant", label = "DE", tip = { "Disenchant",
+		"Armor and weapons worth more as disenchanting materials than as they are." } },
+	{ key = "factionGap", label = "Gap", tip = { "Faction gap",
+		"Cheaper here than at the other house (faction vs neutral), after the other house's cut. Needs scans at both." } },
+	{ key = "plan", label = "Plan", tip = { "Plan",
+		"The best set of flips for the gold you have and your free bag space." } },
+	{ key = "ledger", label = "Ledger", tip = { "Ledger",
+		"How your flips turned out: profit by strategy for today, the last 7 days, and all time." } },
 }
 
 ------------------------------------------------------------------------------
@@ -137,6 +147,24 @@ local COLUMNS = {
 	{ "confidence", 545, 40, "RIGHT" },
 }
 
+-- Help tooltips sit outside the panel (above it for the tabs, below it for the bottom
+-- buttons), so they never cover the tabs or rows you might click next.
+function Panel:ShowHelp(button, lines, below)
+	if not GameTooltip or not self.frame then return end
+	GameTooltip:SetOwner(button, "ANCHOR_NONE")
+	GameTooltip:ClearAllPoints()
+	if below then
+		GameTooltip:SetPoint("TOPLEFT", self.frame, "BOTTOMLEFT", 0, -2)
+	else
+		GameTooltip:SetPoint("BOTTOMLEFT", self.frame, "TOPLEFT", 0, 2)
+	end
+	GameTooltip:SetText(lines[1], 1, 0.82, 0)
+	for i = 2, #lines do GameTooltip:AddLine(lines[i], 1, 1, 1, true) end
+	GameTooltip:Show()
+end
+
+local function hideTooltip() if GameTooltip then GameTooltip:Hide() end end
+
 function Panel:ShowTooltip(row)
 	local o = row.opportunity
 	if not o or not GameTooltip then return end
@@ -218,6 +246,8 @@ function Panel:Build()
 			Panel.filter, Panel.offset = tab.key, 0
 			Panel:Refresh()
 		end)
+		b:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, tab.tip) end)
+		b:SetScript("OnLeave", hideTooltip)
 		self.tabs[tab.key] = b
 	end
 
@@ -255,7 +285,7 @@ function Panel:Build()
 			row.cells[col[1]] = cell
 		end
 		row:SetScript("OnEnter", function(r) Panel:ShowTooltip(r) end)
-		row:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+		row:SetScript("OnLeave", hideTooltip)
 		row:SetScript("OnClick", function(r) Panel:ClickRow(r) end)
 		self.rows[i] = row
 	end
@@ -273,6 +303,9 @@ function Panel:Build()
 	list:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 10)
 	list:SetText("Make shopping list")
 	list:SetScript("OnClick", function() Panel:MakeShoppingList() end)
+	list:SetScript("OnEnter", function(btn) Panel:ShowHelp(btn, { "Make shopping list",
+		"Turns this tab's items into an Auctionator shopping list, so you can buy them from Auctionator's Shopping tab." }, true) end)
+	list:SetScript("OnLeave", hideTooltip)
 	self.listButton = list
 
 	self.footer = text(f, "OVERLAY", "GameFontDisableSmall", "RIGHT")
