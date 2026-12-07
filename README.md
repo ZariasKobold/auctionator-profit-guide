@@ -19,6 +19,7 @@ Everything below is built and covered by tests against a stand-in for the game. 
 | **Disenchant** | Armor and weapons worth more as disenchanting materials. |
 | **Gather** | For gathering professions: a farming session tracker (gold per hour), what's worth gathering at your skill, and whether to sell gathered materials raw or craft them first. |
 | **Faction gap** | Cheaper at this house than at the other one (faction vs neutral), after the other house's cut. |
+| **Market reset** (risky) | A thin market selling below its usual price: buy the cheap listings and relist at the usual price (or just under the next listing). Only items that sell, and only if they'd sell out within two weeks. Click a row to search the item: the addon reads every listing and works out the exact cost and the best place to stop buying. |
 
 Every opportunity shows cost, profit, return on investment, and a **confidence** (Sure) score: how fresh the prices are, how many days of history there are, how much the price swings, whether it actually sells, and how often your own listings of it sell.
 

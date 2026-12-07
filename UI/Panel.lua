@@ -32,6 +32,8 @@ Panel.TABS = {
 		"Armor and weapons worth more as disenchanting materials than as they are." } },
 	{ key = "factionGap", label = "Gap", tip = { "Faction gap",
 		"Cheaper here than at the other house (faction vs neutral), after the other house's cut. Needs scans at both." } },
+	{ key = "reset", label = "Reset", tip = { "Market reset (risky)",
+		"Thin markets selling below their usual price: buy the cheap listings and relist at the usual price. Only items that sell. Click a row to search it, which reads every listing for the exact cost. Others can relist under you, and it ties up gold until it sells." } },
 	{ key = "gather", label = "Gather", tip = { "Gathering",
 		"For Skinning, Mining, Herbalism, and Fishing: track a farming session's gold per hour, see what's worth gathering at your skill, and whether to sell materials raw or craft them first." } },
 	{ key = "plan", label = "Plan", tip = { "Plan",

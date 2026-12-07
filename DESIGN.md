@@ -41,7 +41,7 @@ Each finder produces the same thing: an **opportunity** = what to buy, where, fo
 5. **Underpriced listings.** Current lowest price well below the item's usual price, with a confidence score.
 6. **Faction vs neutral.** The same item priced differently at the faction and neutral houses, after the neutral house's 15% cut. Needs the probe to confirm separate price data.
 7. **Speculation.** "Stock up before" lists for content unlocks (Hyjal raids open Dec 9: flasks, elixirs, resistance gear) and weekly patterns (consumables before raid nights).
-8. **Market depth (risky, clearly labeled).** How much it costs to buy out a thin market and what the new floor would be.
+8. **Market reset (risky, clearly labeled).** How much it costs to buy out a thin market and what the new floor would be. Built in v0.5.0: guessed from the scan, exact once you search the item.
 
 ## The profit machine
 

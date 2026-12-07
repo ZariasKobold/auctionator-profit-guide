@@ -14,6 +14,8 @@
 --   ctx.hideProfessions set of profession names to leave out of crafting
 --   ctx.item(id)       { name, quality, ilvl, classID, stack } or nil when not loaded
 --   ctx.sellThrough(id) share of your listings that sold, or nil
+--   ctx.ladders        [itemID] = { t, rows = { { unit, qty } } }: every listing of an item
+--                      you searched for (cheapest first, yours left out), or nil
 
 local ADDON, APG = ...
 
@@ -29,8 +31,9 @@ Strategies.NAMES = {
 	craft = "Crafting",
 	disenchant = "Disenchant",
 	factionGap = "Faction gap",
+	reset = "Market reset",
 }
-Strategies.ORDER = { "snipe", "underpriced", "vendorFlip", "craft", "disenchant", "factionGap" }
+Strategies.ORDER = { "snipe", "underpriced", "vendorFlip", "craft", "disenchant", "factionGap", "reset" }
 
 local function stackSize(ctx, itemID)
 	local info = ctx.item and ctx.item(itemID)
@@ -225,6 +228,92 @@ function Strategies.factionGap(ctx)
 					slots = slotsFor(ctx, itemID, qty), confidence = conf, reasons = reasons,
 					action = "Buy here, sell at the " .. house .. " AH",
 				})
+			end
+		end
+	end
+	return out
+end
+
+-- Market reset: buy every cheap listing of a thin market and relist at the usual price.
+-- Works on a ladder of listings (cheapest first). Buying the first k listings leaves the
+-- next one as the new floor, so you relist just under it, or at the usual price if that's
+-- lower. Picks the k that makes the most. Returns nil when no buyout pays.
+--   { count (listings bought), units, cost, relist, revenue, profit, floor (next listing or nil) }
+local LADDER_FRESH = 30 * 60 -- a searched ladder is trusted for 30 minutes
+local RESET_MAX_DAYS = 14    -- skip resets that would take longer than this to sell
+
+function Strategies.ResetPlan(rows, usual, cut, deposit)
+	local best
+	local units, cost = 0, 0
+	for k, row in ipairs(rows) do
+		units, cost = units + row.qty, cost + row.unit * row.qty
+		local nextRow = rows[k + 1]
+		local relist = usual
+		if nextRow and nextRow.unit - 1 < relist then relist = nextRow.unit - 1 end
+		if relist > row.unit then
+			local revenue = relist * units * (1 - cut) - (deposit or 0)
+			local profit = revenue - cost
+			if profit > 0 and (not best or profit > best.profit) then
+				best = { count = k, units = units, cost = cost, relist = relist, revenue = revenue,
+					profit = profit, floor = nextRow and nextRow.unit or nil }
+			end
+		end
+	end
+	return best
+end
+
+-- A guessed ladder from the scan alone (cheapest price and how many are listed): the
+-- cheapest listing, then the rest halfway between it and the usual price.
+local function guessLadder(e, usual)
+	local low = e.lowQty and e.lowQty > 0 and math.min(e.lowQty, e.qty) or 1
+	local rows = { { unit = e.last, qty = low } }
+	local rest = e.qty - low
+	if rest > 0 then
+		local unit = e.second or math.floor((e.last + usual) / 2)
+		rows[2] = { unit = unit, qty = rest }
+	end
+	return rows
+end
+
+function Strategies.reset(ctx)
+	local out = {}
+	for itemID, e in pairs(ctx.entries or {}) do
+		local usual = History:Median(e, 7, ctx.now)
+		local d = History:Demand(e, ctx.now)
+		if e.last and e.qty and e.qty > 0 and usual and e.last < usual * 0.9
+			and History:DaysSeen(e, 7, ctx.now) >= 3 and d and d.sold > 0 then
+			local ladder = ctx.ladders and ctx.ladders[itemID]
+			local exact = ladder and ladder.rows and #ladder.rows > 0 and ctx.now - (ladder.t or 0) < LADDER_FRESH
+			local rows = exact and ladder.rows or guessLadder(e, usual)
+			local plan = Strategies.ResetPlan(rows, usual, ctx.cut, APG:Setting("deposit"))
+			if plan then
+				local perDay = d.sold / 7
+				local days = plan.units / perDay
+				if days <= RESET_MAX_DAYS then
+					local conf, reasons = confidence(ctx, e, itemID)
+					conf = conf * 0.8
+					reasons[#reasons + 1] = "risky: others can relist under you while you sell"
+					if not exact then
+						conf = conf * 0.7
+						reasons[#reasons + 1] = "cost is a guess from the scan: search the item for the real listings"
+					end
+					if days > 7 then
+						conf = conf * 0.7
+						reasons[#reasons + 1] = string.format("about %d days to sell them all", math.ceil(days))
+					end
+					out[#out + 1] = Profit:Finish({
+						strategy = "reset", itemID = itemID, qty = plan.units, buyUnit = plan.cost / plan.units,
+						sellUnit = plan.relist, sellWhere = "ah", usual = usual, exact = exact or nil,
+						basis = plan.floor and "just under the next listing" or "7-day median",
+						listings = plan.count, floor = plan.floor, daysToSell = days,
+						cost = plan.cost, revenue = plan.revenue,
+						slots = slotsFor(ctx, itemID, plan.units), confidence = conf, reasons = reasons,
+						action = plan.floor
+							and string.format("Buy the %d listed under %s, relist at %s", plan.units,
+								APG:Money(plan.floor, true), APG:Money(plan.relist, true))
+							or string.format("Buy all %d listed, relist at %s", plan.units, APG:Money(plan.relist, true)),
+					})
+				end
 			end
 		end
 	end

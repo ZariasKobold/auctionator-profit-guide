@@ -187,6 +187,75 @@ function Scan:FinishBrowse(now)
 end
 
 ------------------------------------------------------------------------------
+-- Ladders: every listing of one item, read when you search for it (Auctionator's
+-- shopping search, or the AH's own). Market reset uses them for exact buyout costs.
+-- Your own listings are left out. Kept for this session only.
+------------------------------------------------------------------------------
+
+Scan.ladders = {}
+
+local function addRow(rows, unit, qty)
+	unit, qty = APG:Number(unit), APG:Number(qty)
+	if unit and qty and unit > 0 and qty > 0 then rows[#rows + 1] = { unit = unit, qty = qty } end
+end
+
+local function sortRows(rows)
+	table.sort(rows, function(a, b) return a.unit < b.unit end)
+	return rows
+end
+
+-- Commodities (stackable things: cloth, herbs, ore): one row per price.
+function Scan:ReadCommodityLadder(itemID)
+	local AH = C_AuctionHouse
+	if not (AH and AH.GetNumCommoditySearchResults and AH.GetCommoditySearchResultInfo) then return nil end
+	local ok, n = pcall(AH.GetNumCommoditySearchResults, itemID)
+	n = ok and APG:Number(n)
+	if not n or n == 0 then return nil end
+	local rows = {}
+	for i = 1, n do
+		local okR, r = pcall(AH.GetCommoditySearchResultInfo, itemID, i)
+		r = okR and APG:Readable(r)
+		if type(r) == "table" then
+			-- Leave out your own part of the row.
+			local qty = APG:Number(r.quantity) or 0
+			local mine = APG:Number(r.numOwnerItems) or 0
+			addRow(rows, r.unitPrice, qty - mine)
+		end
+	end
+	return sortRows(rows)
+end
+
+-- Other items (gear and such): one row per auction, priced per unit.
+function Scan:ReadItemLadder(itemKey)
+	local AH = C_AuctionHouse
+	if not (AH and AH.GetNumItemSearchResults and AH.GetItemSearchResultInfo) then return nil end
+	local ok, n = pcall(AH.GetNumItemSearchResults, itemKey)
+	n = ok and APG:Number(n)
+	if not n or n == 0 then return nil end
+	local rows = {}
+	for i = 1, n do
+		local okR, r = pcall(AH.GetItemSearchResultInfo, itemKey, i)
+		r = okR and APG:Readable(r)
+		if type(r) == "table" and not APG:Readable(r.containsOwnerItem) then
+			local qty, buyout = APG:Number(r.quantity) or 1, APG:Number(r.buyoutAmount)
+			if buyout and qty > 0 then addRow(rows, buyout / qty, qty) end
+		end
+	end
+	return sortRows(rows)
+end
+
+function Scan:SaveLadder(itemID, rows, now)
+	if type(itemID) ~= "number" or not rows then return end
+	self.ladders[itemID] = { t = now or APG:Now(), rows = rows }
+	if self.ladderWaiting then return end
+	self.ladderWaiting = true
+	C_Timer.After(BROWSE_WAIT, function()
+		Scan.ladderWaiting = false
+		APG.Analyze:Run()
+	end)
+end
+
+------------------------------------------------------------------------------
 -- Events
 ------------------------------------------------------------------------------
 
@@ -211,6 +280,19 @@ function handlers.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
 	if APG.db then Scan:OnBrowse() end
 end
 handlers.AUCTION_HOUSE_BROWSE_RESULTS_ADDED = handlers.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED
+
+function handlers.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
+	itemID = APG:Number(itemID)
+	if APG.db and itemID then Scan:SaveLadder(itemID, Scan:ReadCommodityLadder(itemID)) end
+end
+handlers.COMMODITY_SEARCH_RESULTS_ADDED = handlers.COMMODITY_SEARCH_RESULTS_UPDATED
+
+function handlers.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
+	itemKey = APG:Readable(itemKey)
+	local itemID = type(itemKey) == "table" and APG:Number(itemKey.itemID)
+	if APG.db and itemID then Scan:SaveLadder(itemID, Scan:ReadItemLadder(itemKey)) end
+end
+handlers.ITEM_SEARCH_RESULTS_ADDED = handlers.ITEM_SEARCH_RESULTS_UPDATED
 
 for event in pairs(handlers) do pcall(frame.RegisterEvent, frame, event) end
 frame:SetScript("OnEvent", function(_, event, ...)

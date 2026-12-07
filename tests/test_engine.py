@@ -672,6 +672,65 @@ class FarmTests(EngineTestCase):
         self.assertAlmostEqual(best["raw"], 50 * 0.95)
 
 
+class ResetTests(EngineTestCase):
+    def test_reset_plan_picks_the_best_buyout(self):
+        rows = self.lua.eval("{ { unit = 100, qty = 2 }, { unit = 120, qty = 3 }, { unit = 400, qty = 5 } }")
+        plan = to_py(self.apg.Strategies.ResetPlan(rows, 300, 0.05, 0))
+        self.assertEqual((plan["count"], plan["units"], plan["cost"], plan["relist"], plan["floor"]), (2, 5, 560, 300, 400))
+        self.assertAlmostEqual(plan["profit"], 300 * 5 * 0.95 - 560)
+        # Nothing below the usual price: no plan.
+        rows = self.lua.eval("{ { unit = 300, qty = 2 } }")
+        self.assertIsNone(self.apg.Strategies.ResetPlan(rows, 300, 0.05, 0))
+
+    def test_reset_guessed_then_exact(self):
+        self.record(3, [1000] * 6 + [500], low_qty=4)
+        S = self.apg.Strategies
+        found = [to_py(o) for o in to_py(S.reset(self.ctx(ladders=self.lua.eval("{}"))))]
+        self.assertEqual(len(found), 1)
+        o = found[0]
+        self.assertEqual((o["qty"], o["cost"], o["sellUnit"]), (10, 500 * 4 + 750 * 6, 1000))
+        self.assertIsNone(o.get("exact"))
+        self.assertTrue(any("guess" in r for r in to_py(o["reasons"])))
+        ladders = self.lua.eval("{ [3] = { t = %d, rows = { { unit = 500, qty = 2 }, { unit = 900, qty = 1 }, { unit = 2000, qty = 5 } } } }" % NOW)
+        o = to_py(to_py(S.reset(self.ctx(ladders=ladders)))[0])
+        self.assertTrue(o["exact"])
+        self.assertEqual((o["qty"], o["cost"], o["sellUnit"], o["floor"]), (3, 1900, 1000, 2000))
+        self.assertIn("under", o["action"])
+        # An old ladder falls back to the guess.
+        old = self.lua.eval("{ [3] = { t = %d, rows = { { unit = 500, qty = 2 } } } }" % (NOW - 3600))
+        self.assertIsNone(to_py(to_py(S.reset(self.ctx(ladders=old)))[0]).get("exact"))
+
+    def test_reset_skips_items_that_dont_sell(self):
+        for day in range(94, 101):  # same 10 listed every day: no sales
+            price = 500 if day == 100 else 1000
+            self.apg.History.Record(self.apg.History, "Forever Alliance", 3, price, day * DAY + 3600, None, 4, 10)
+        self.assertEqual(len(to_py(self.apg.Strategies.reset(self.ctx()))), 0)
+
+    def test_search_results_become_ladders(self):
+        self.lua.execute("""
+            C_AuctionHouse = {
+              GetNumCommoditySearchResults = function(id) return 3 end,
+              GetCommoditySearchResultInfo = function(id, i)
+                return ({ { unitPrice = 50, quantity = 10, numOwnerItems = 10 },
+                          { unitPrice = 30, quantity = 5, numOwnerItems = 0 },
+                          { unitPrice = 70, quantity = 4, numOwnerItems = 1 } })[i]
+              end,
+              GetNumItemSearchResults = function(key) return 2 end,
+              GetItemSearchResultInfo = function(key, i)
+                return ({ { quantity = 1, buyoutAmount = 900 },
+                          { quantity = 1, buyoutAmount = 500, containsOwnerItem = true } })[i]
+              end,
+            }
+        """)
+        g = self.lua.globals()
+        g.FIRE("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+        rows = to_py(self.apg.Scan.ladders[1]["rows"])
+        self.assertEqual([(to_py(r)["unit"], to_py(r)["qty"]) for r in rows], [(30, 5), (70, 3)])
+        g.FIRE("ITEM_SEARCH_RESULTS_UPDATED", self.lua.eval("{ itemID = 4 }"))
+        rows = to_py(self.apg.Scan.ladders[4]["rows"])
+        self.assertEqual([(to_py(r)["unit"], to_py(r)["qty"]) for r in rows], [(900, 1)])
+
+
 class BuildDataTests(unittest.TestCase):
     def test_vendors_pick_cheapest_plain_gold(self):
         data = {"items": {"6": [

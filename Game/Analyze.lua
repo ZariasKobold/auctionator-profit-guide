@@ -51,6 +51,7 @@ function Analyze:Context(now)
 		hideProfessions = craft.hide,
 		item = function(id) return APG.Items:Get(id) end,
 		sellThrough = function(id) return APG.Ledger:SellThrough(id) end,
+		ladders = APG.Scan and APG.Scan.ladders,
 	}
 end
 
