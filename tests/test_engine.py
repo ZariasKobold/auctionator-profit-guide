@@ -731,6 +731,54 @@ class ResetTests(EngineTestCase):
         self.assertEqual([(to_py(r)["unit"], to_py(r)["qty"]) for r in rows], [(900, 1)])
 
 
+class CraftLedgerTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        # Smelt Copper: 2 Copper Ore -> 1 Copper Bar. You know it.
+        self.run_lua("""
+            APG.db.recipes = { [900] = { id = 900, name = "Smelt Copper", profession = "Mining",
+                reagents = { { item = 2, count = 2 } }, creates = { item = 3, min = 1, max = 1 } } }
+            APG.Professions:Known()[900] = true
+        """)
+
+    def entries(self):
+        return [to_py(e) for e in to_py(self.db.ledger["entries"])]
+
+    def test_materials_bought_crafted_and_sold(self):
+        M, L = self.apg.Mail, self.apg.Ledger
+        self.assertEqual(M.BuyStrategy(M, 2), "craft")  # a material of your recipe
+        self.assertIsNone(M.BuyStrategy(M, 4))           # gear for yourself: left out
+        L.Buy(L, 2, 10, 1000, "craft", NOW)
+        g = self.lua.globals()
+        g.FIRE("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-1", 900)
+        g.FIRE("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-2", 900)
+        g.FIRE("UNIT_SPELLCAST_SUCCEEDED", "party1", "cast-3", 900)  # not you
+        g.FIRE("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-4", 133)  # not a recipe
+        lots = self.db.ledger["lots"]
+        self.assertEqual(lots[2][1]["qty"], 6)
+        bars = [to_py(l) for l in to_py(lots[3])]
+        self.assertEqual([(b["qty"], b["unit"], b["strategy"]) for b in bars], [(1, 200, "craft"), (1, 200, "craft")])
+        L.Sell(L, 3, 2, 600, "ah", NOW + 60)
+        sale = [e for e in self.entries() if e["kind"] == "sell"]
+        self.assertEqual([(e["qty"], e["cost"], e["strategy"]) for e in sale], [(1, 200, "craft"), (1, 200, "craft")])
+
+    def test_craft_with_unseen_materials_and_sales_from_before_tracking(self):
+        L = self.apg.Ledger
+        self.record(2, [50] * 3)  # Copper Ore at 50c
+        # Crafted with ore we never saw bought: priced at today's ore price.
+        self.apg.Professions.OnCast(self.apg.Professions, 900, NOW)
+        lot = to_py(self.db.ledger["lots"][3][1])
+        self.assertEqual((lot["unit"], lot["estimated"]), (100, True))
+        # Bars made before tracking, sold now: counted as crafting at material cost.
+        L.Sell(L, 3, 3, 900, "ah", NOW)
+        sale = [e for e in self.entries() if e["kind"] == "sell"]
+        self.assertEqual([(e["qty"], e["cost"], e["strategy"], e.get("estimated")) for e in sale],
+                         [(1, 100, "craft", True), (2, 200, "craft", True)])
+        # Something with no recipe stays untracked.
+        L.Sell(L, 4, 1, 500, "ah", NOW)
+        self.assertEqual(self.entries()[-1]["strategy"], "untracked")
+
+
 class BuildDataTests(unittest.TestCase):
     def test_vendors_pick_cheapest_plain_gold(self):
         data = {"items": {"6": [

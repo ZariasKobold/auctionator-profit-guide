@@ -150,9 +150,81 @@ function Professions:Read()
 	return count
 end
 
+------------------------------------------------------------------------------
+-- Crafting and the ledger: each craft turns materials into the product (Ledger:Craft).
+-- On the modern client a recipe's ID is the spell you cast to make it.
+------------------------------------------------------------------------------
+
+function Professions:Recipe(id)
+	if type(id) ~= "number" then return nil end
+	local r = APG.db.recipes and APG.db.recipes[id]
+	if r then return r end
+	for _, d in ipairs(APG.Data.Recipes or {}) do
+		if d.id == id then return d end
+	end
+	return nil
+end
+
+local function made(r)
+	return ((r.creates.min or 1) + (r.creates.max or r.creates.min or 1)) / 2
+end
+
+-- Materials of this character's recipes (all known recipes if it knows none yet): a set.
+function Professions:Materials()
+	local known, out = self:Known(), {}
+	local any = next(known) ~= nil
+	for _, r in ipairs(APG.Analyze:Recipes()) do
+		if not any or known[r.id] then
+			for _, reagent in ipairs(r.reagents or {}) do out[reagent.item] = true end
+		end
+	end
+	return out
+end
+
+-- What one of a material costs now: its cheapest AH price, else what a vendor sells it for.
+function Professions:MaterialPrice(itemID)
+	local e = APG.History:Get(APG.Market:Key(), itemID)
+	if e and e.last then return e.last end
+	local v = APG.Analyze:VendorItems()[itemID]
+	if v and v.price and v.price > 0 then return v.price / (v.per or 1) end
+	return nil
+end
+
+-- What one crafted item costs in materials now (a recipe you know first), or nil.
+function Professions:CraftCost(product)
+	local known, best = self:Known(), nil
+	for _, r in ipairs(APG.Analyze:Recipes()) do
+		if r.creates and r.creates.item == product and (not best or known[r.id]) then best = r end
+	end
+	if not best then return nil end
+	local cost = 0
+	for _, reagent in ipairs(best.reagents or {}) do
+		local unit = self:MaterialPrice(reagent.item)
+		if not unit then return nil end
+		cost = cost + unit * reagent.count
+	end
+	return cost / made(best)
+end
+
+function Professions:OnCast(spellID, now)
+	local r = self:Recipe(spellID)
+	if not (r and r.creates and r.creates.item) then return nil end
+	return APG.Ledger:Craft(r.creates.item, made(r), r.reagents, now)
+end
+
+APG.Ledger.estimateMaterial = function(itemID) return Professions:MaterialPrice(itemID) end
+APG.Ledger.estimateCost = function(itemID) return Professions:CraftCost(itemID) end
+
 local frame = CreateFrame("Frame")
 local handlers = {}
 local queued = false
+
+function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID)
+	if APG.db and APG:Readable(unit) == "player" then
+		spellID = APG:Number(spellID)
+		if spellID then Professions:OnCast(spellID) end
+	end
+end
 
 local function readSoon()
 	if queued or not APG.db then return end

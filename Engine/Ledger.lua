@@ -1,10 +1,13 @@
 -- Auctionator Profit Guide
 -- Ledger: what you bought and sold, profit per strategy, and how often things sell.
---   db.ledger.entries  list of { t, kind = "buy"|"sell"|"fee", item, qty, copper, cost, strategy, where, held }
+--   db.ledger.entries  list of { t, kind = "buy"|"sell"|"fee"|"craft", item, qty, copper, cost, strategy, where, held, estimated }
 --                      copper is what was paid (buy), received after the AH cut (sell), or
 --                      lost to fees (fee: fee = "cut"|"deposit", house); cost is a sale's
 --                      purchase cost, when we saw the purchase; held is seconds from buy to sale
---   db.ledger.lots     [itemID] = list of { qty, unit, strategy, t }: bought and not yet sold
+--   db.ledger.lots     [itemID] = list of { qty, unit, strategy, t, estimated }: bought (or crafted) and not yet sold
+-- Crafting turns material lots into a lot of the product, at what the materials cost.
+-- Materials we never saw bought (and sales of crafted things made before tracking) are
+-- priced with Ledger.estimateCost(itemID), set by the game side, and marked estimated.
 --   db.ledger.speed    [itemID] = { sold = n, expired = n }: your own AH listings
 --   db.ledger.speedBy  [strategy] = { sold = n, expired = n }: the same, per strategy
 --   db.ledger.posted   [itemID] = list of { t, qty, deposit, house }: your listings still up
@@ -58,17 +61,62 @@ function Ledger:Sell(itemID, qty, net, where, now)
 		local lot = lots[1]
 		local take = math.min(left, lot.qty)
 		out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = take, copper = unitNet * take,
-			cost = lot.unit * take, strategy = lot.strategy, where = where, held = lot.t and now - lot.t })
+			cost = lot.unit * take, strategy = lot.strategy, where = where, held = lot.t and now - lot.t,
+			estimated = lot.estimated })
 		lot.qty = lot.qty - take
 		left = left - take
 		if lot.qty <= 0 then table.remove(lots, 1) end
 	end
 	if lots and not lots[1] then self:Data().lots[itemID] = nil end
 	if left > 0 then
-		out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = left, copper = unitNet * left,
-			strategy = "untracked", where = where })
+		-- Something you crafted before tracking: count it at what its materials cost now.
+		local unit = Ledger.estimateCost and type(itemID) == "number" and Ledger.estimateCost(itemID)
+		if unit then
+			out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = left, copper = unitNet * left,
+				cost = unit * left, strategy = "craft", where = where, estimated = true })
+		else
+			out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = left, copper = unitNet * left,
+				strategy = "untracked", where = where })
+		end
 	end
 	return out
+end
+
+-- Takes qty of itemID out of your purchases, oldest first. Returns what the taken part
+-- cost and how many weren't covered by purchases we saw.
+function Ledger:Take(itemID, qty)
+	local all = self:Data().lots
+	local lots, cost, left = all[itemID], 0, qty
+	while lots and left > 0 and lots[1] do
+		local lot = lots[1]
+		local take = math.min(left, lot.qty)
+		cost, left, lot.qty = cost + lot.unit * take, left - take, lot.qty - take
+		if lot.qty <= 0 then table.remove(lots, 1) end
+	end
+	if lots and not lots[1] then all[itemID] = nil end
+	return cost, left
+end
+
+-- You crafted `made` of product from reagents ({ { item, count } }): the materials become
+-- a lot of the product, for the Crafting strategy.
+function Ledger:Craft(product, made, reagents, now)
+	if type(product) ~= "number" or not made or made <= 0 then return end
+	now = now or APG:Now()
+	local cost, estimated = 0, false
+	for _, r in ipairs(reagents or {}) do
+		local paid, missing = self:Take(r.item, r.count)
+		cost = cost + paid
+		if missing > 0 then
+			local unit = Ledger.estimateMaterial and Ledger.estimateMaterial(r.item) or 0
+			cost, estimated = cost + unit * missing, true
+		end
+	end
+	local lots = self:Data().lots
+	lots[product] = lots[product] or {}
+	table.insert(lots[product], { qty = made, unit = cost / made, strategy = "craft", t = now,
+		estimated = estimated or nil })
+	return add({ t = now, kind = "craft", item = product, qty = made, copper = cost, strategy = "craft",
+		estimated = estimated or nil })
 end
 
 -- Money lost to the AH: its cut of a sale, or a deposit kept when a listing expired.
@@ -95,7 +143,8 @@ function Ledger:Listing(itemID, outcome, now)
 	local s = data.speed[itemID] or { sold = 0, expired = 0 }
 	data.speed[itemID] = s
 	local lots = data.lots[itemID]
-	local strategy = lots and lots[1] and lots[1].strategy or "untracked"
+	local strategy = lots and lots[1] and lots[1].strategy
+		or (Ledger.estimateCost and Ledger.estimateCost(itemID) and "craft") or "untracked"
 	local b = data.speedBy[strategy] or { sold = 0, expired = 0 }
 	data.speedBy[strategy] = b
 	local key = outcome == "sold" and "sold" or "expired"
@@ -120,7 +169,7 @@ function Ledger:Summary(since)
 	since = since or 0
 	local data = self:Data()
 	local by = {}
-	local total = { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, untracked = 0, holding = 0,
+	local total = { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, untracked = 0, holding = 0, estimated = 0,
 		fees = 0, cut = 0, deposit = 0, cutBy = {}, held = 0, timed = 0 }
 	local function bucket(name)
 		by[name] = by[name] or { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, held = 0, timed = 0 }
@@ -140,6 +189,7 @@ function Ledger:Summary(since)
 						b.sales = b.sales + 1
 						if e.held then b.held, b.timed = b.held + e.held, b.timed + 1 end
 					end
+					if e.estimated then total.estimated = total.estimated + 1 end
 				else
 					total.untracked = total.untracked + e.copper
 				end

@@ -183,6 +183,9 @@ function Panel:LedgerSummary(now)
 	if t[3].untracked > 0 then
 		rows[#rows + 1] = wide("Other AH sales (bought before tracking)", money(t[3].untracked))
 	end
+	if t[3].estimated > 0 then
+		rows[#rows + 1] = wide(string.format("%d crafted sales costed at today's material prices (materials bought before tracking)", t[3].estimated), "")
+	end
 	return { headers = { name = "Summary", each = "Today", total = "7 days", profit = "All time" }, rows = rows, chart = true }
 end
 

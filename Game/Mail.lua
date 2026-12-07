@@ -2,9 +2,10 @@
 -- Mail: reads AH mail into the ledger.
 --   sale invoices      -> a sale (price minus the AH cut) and a "sold" for sale speed
 --   "Auction expired"  -> an "expired" for sale speed
---   won auctions       -> a purchase, when the item was one of our opportunities
+--   won auctions       -> a purchase, when the item was one of our opportunities or a
+--                         material for your recipes
 -- Each mail is read once: we remember a fingerprint of it until it would expire.
--- Commodities bought outright (no mail) are caught by a hook on the purchase confirm.
+-- On Forever, commodities bought outright also send an "Auction won" mail.
 
 local ADDON, APG = ...
 
@@ -42,6 +43,16 @@ local function attachment(i)
 	return nil
 end
 
+-- Which strategy an AH purchase is for: an opportunity's, "craft" for your recipes'
+-- materials, or nil (something for yourself, left out of the books).
+function Mail:BuyStrategy(itemID)
+	if type(itemID) ~= "number" then return nil end
+	local o = APG.byItem[itemID]
+	if o then return o.strategy end
+	if APG.Professions:Materials()[itemID] then return "craft" end
+	return nil
+end
+
 -- Reads one mail. Returns true if it was AH mail we recorded.
 function Mail:ReadOne(i, now)
 	local _, subject, money, daysLeft = header(i)
@@ -66,9 +77,10 @@ function Mail:ReadOne(i, now)
 		recorded = true
 	elseif kind == "buyer" and bid then
 		local itemID = attachment(i) or APG.Items:IDFromName(itemName)
-		local o = itemID and APG.byItem[itemID]
-		if o then
-			APG.Ledger:Buy(itemID, count or o.qty or 1, bid, o.strategy, now)
+		local strategy = Mail:BuyStrategy(itemID)
+		if strategy then
+			local o = APG.byItem[itemID]
+			APG.Ledger:Buy(itemID, count or (o and o.qty) or 1, bid, strategy, now)
 		end
 		recorded = true
 	else
@@ -99,12 +111,6 @@ function Mail:ReadInbox(now)
 	return count
 end
 
-------------------------------------------------------------------------------
--- Commodity purchases (stackable goods go straight to your bags, with no mail)
-------------------------------------------------------------------------------
-
-local lastQuote -- { unit, total } from the latest commodity price quote
-
 local frame = CreateFrame("Frame")
 local handlers = {}
 
@@ -112,23 +118,11 @@ function handlers.MAIL_INBOX_UPDATE()
 	if APG.db then Mail:ReadInbox() end
 end
 
-function handlers.COMMODITY_PRICE_UPDATED(unit, total)
-	lastQuote = { unit = APG:Number(unit), total = APG:Number(total) }
-end
-
 for event in pairs(handlers) do pcall(frame.RegisterEvent, frame, event) end
 frame:SetScript("OnEvent", function(_, event, ...)
 	local fn = handlers[event]
 	if fn then fn(...) end
 end)
-
-function Mail:OnCommodityPurchase(itemID, qty)
-	itemID, qty = APG:Number(itemID), APG:Number(qty)
-	local o = itemID and APG.byItem[itemID]
-	if not (o and qty and lastQuote and lastQuote.total) then return end
-	APG.Ledger:Buy(itemID, qty, lastQuote.total, o.strategy)
-	lastQuote = nil
-end
 
 ------------------------------------------------------------------------------
 -- Posting: remembers each listing and its deposit, so an expired one counts as a fee.
@@ -175,10 +169,5 @@ table.insert(APG.onLoad, function()
 				if APG.db then pcall(Mail.OnPostItem, Mail, ...) end
 			end)
 		end
-	end
-	if type(hooksecurefunc) == "function" and C_AuctionHouse and type(C_AuctionHouse.ConfirmCommoditiesPurchase) == "function" then
-		hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, qty)
-			if APG.db then Mail:OnCommodityPurchase(itemID, qty) end
-		end)
 	end
 end)
