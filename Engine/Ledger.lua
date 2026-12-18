@@ -1,13 +1,22 @@
 -- Auctionator Profit Guide
 -- Ledger: what you bought and sold, profit per strategy, and how often things sell.
---   db.ledger.entries  list of { t, kind = "buy"|"sell"|"fee"|"craft", item, qty, copper, cost, strategy, where, held, estimated }
---                      copper is what was paid (buy), received after the AH cut (sell), or
---                      lost to fees (fee: fee = "cut"|"deposit", house); cost is a sale's
---                      purchase cost, when we saw the purchase; held is seconds from buy to sale
+--   db.ledger.entries  list of { t, kind = "buy"|"sell"|"fee"|"craft"|"expense", item, qty, copper, cost,
+--                      strategy, where, held, estimated, inferred, category }
+--                      copper is what was paid (buy), received after the AH cut (sell),
+--                      lost to fees (fee: fee = "cut"|"deposit", house), or spent on something
+--                      that isn't an item (expense: category = "repairs", "flights"...); cost is
+--                      a sale's purchase cost, when we saw the purchase; held is seconds from buy to sale
 --   db.ledger.lots     [itemID] = list of { qty, unit, strategy, t, estimated }: bought (or crafted) and not yet sold
+-- Every purchase is recorded. One that's no opportunity and no material of your recipes is
+-- "personal": it counts as spending, and stays out of your business profit and stock, but
+-- it can still become a material if you craft with it.
 -- Crafting turns material lots into a lot of the product, at what the materials cost.
--- Materials we never saw bought (and sales of crafted things made before tracking) are
--- priced with Ledger.estimateCost(itemID), set by the game side, and marked estimated.
+-- A crafted item sold with no craft on record (the cast was missed) is matched to the
+-- materials you bought that are no longer in your bags (inferred). Materials we never saw
+-- bought (and sales of crafted things made before tracking) are priced with
+-- Ledger.estimateMaterial / estimateCost, set by the game side, and marked estimated.
+-- The game side also sets Ledger.inferRecipe(product) -> { made, reagents } (a recipe one
+-- of your characters knows) and Ledger.heldCount(itemID) (how many you have now).
 --   db.ledger.speed    [itemID] = { sold = n, expired = n }: your own AH listings
 --   db.ledger.speedBy  [strategy] = { sold = n, expired = n }: the same, per strategy
 --   db.ledger.posted   [itemID] = list of { t, qty, deposit, house }: your listings still up
@@ -69,9 +78,14 @@ function Ledger:Sell(itemID, qty, net, where, now)
 	end
 	if lots and not lots[1] then self:Data().lots[itemID] = nil end
 	if left > 0 then
-		-- Something you crafted before tracking: count it at what its materials cost now.
-		local unit = Ledger.estimateCost and type(itemID) == "number" and Ledger.estimateCost(itemID)
-		if unit then
+		-- Crafted without a craft on record: the materials you bought that are gone from your bags.
+		local cost, estimated = self:InferCraft(itemID, left)
+		-- Or something you crafted before tracking: count it at what its materials cost now.
+		local unit = not cost and Ledger.estimateCost and type(itemID) == "number" and Ledger.estimateCost(itemID)
+		if cost then
+			out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = left, copper = unitNet * left,
+				cost = cost, strategy = "craft", where = where, inferred = true, estimated = estimated or nil })
+		elseif unit then
 			out[#out + 1] = add({ t = now, kind = "sell", item = itemID, qty = left, copper = unitNet * left,
 				cost = unit * left, strategy = "craft", where = where, estimated = true })
 		else
@@ -95,6 +109,47 @@ function Ledger:Take(itemID, qty)
 	end
 	if lots and not lots[1] then all[itemID] = nil end
 	return cost, left
+end
+
+-- How many of itemID you bought (and haven't sold or crafted with) that aren't in your bags
+-- or bank any more: used up, most likely in a craft.
+function Ledger:Gone(itemID)
+	local lots, qty = self:Data().lots[itemID], 0
+	for _, lot in ipairs(lots or {}) do qty = qty + lot.qty end
+	local held = Ledger.heldCount and Ledger.heldCount(itemID)
+	if type(held) == "number" then qty = qty - held end
+	return math.max(0, qty)
+end
+
+-- Selling qty of a product with no lot of it: if one of your recipes makes it and some of its
+-- materials you bought are gone, it was crafted from them. Takes those materials and returns
+-- what they cost (plus today's price for any part not covered, marked estimated), or nil.
+function Ledger:InferCraft(product, qty)
+	local r = Ledger.inferRecipe and type(product) == "number" and Ledger.inferRecipe(product)
+	if not (r and r.reagents and r.reagents[1]) then return nil end
+	local any = false
+	for _, g in ipairs(r.reagents) do
+		if self:Gone(g.item) > 0 then any = true end
+	end
+	if not any then return nil end
+	local runs = qty / (r.made or 1)
+	local cost, estimated = 0, false
+	for _, g in ipairs(r.reagents) do
+		local need = g.count * runs
+		local take = math.min(need, self:Gone(g.item))
+		if take > 0 then cost = cost + self:Take(g.item, take) end
+		if need > take then
+			local unit = Ledger.estimateMaterial and Ledger.estimateMaterial(g.item)
+			cost, estimated = cost + (unit or 0) * (need - take), true
+		end
+	end
+	return cost, estimated
+end
+
+-- Money spent on something that isn't an item: repairs, training, flights, postage...
+function Ledger:Expense(category, copper, now)
+	if type(copper) ~= "number" or copper <= 0 then return end
+	return add({ t = now or APG:Now(), kind = "expense", category = category or "other", copper = copper })
 end
 
 -- You crafted `made` of product from reagents ({ { item, count } }): the materials become
@@ -162,15 +217,20 @@ function Ledger:SellThrough(itemID)
 	return s.sold / (s.sold + s.expired)
 end
 
+-- Business entries: everything but what you bought for yourself (and later sold).
+local function business(e) return e.strategy ~= "personal" end
+Ledger.business = business
+
 -- Totals since a time. Per strategy { spent, earned, cost, profit, sales, held, timed };
--- total adds fees (all, cut, deposit, and cut per house), untracked sales, and holding
--- (what unsold purchases cost).
+-- total adds fees (all, cut, deposit, and cut per house), untracked sales, holding
+-- (what unsold purchases cost), personal (bought for yourself), and expenses (repairs,
+-- flights...; expenseBy per category). Personal buys and sales stay out of total.
 function Ledger:Summary(since)
 	since = since or 0
 	local data = self:Data()
 	local by = {}
 	local total = { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, untracked = 0, holding = 0, estimated = 0,
-		fees = 0, cut = 0, deposit = 0, cutBy = {}, held = 0, timed = 0 }
+		fees = 0, cut = 0, deposit = 0, cutBy = {}, held = 0, timed = 0, personal = 0, expenses = 0, expenseBy = {} }
 	local function bucket(name)
 		by[name] = by[name] or { spent = 0, earned = 0, cost = 0, profit = 0, sales = 0, held = 0, timed = 0 }
 		return by[name]
@@ -179,17 +239,24 @@ function Ledger:Summary(since)
 		if e.t >= since then
 			if e.kind == "buy" then
 				bucket(e.strategy).spent = bucket(e.strategy).spent + e.copper
-				total.spent = total.spent + e.copper
+				if business(e) then
+					total.spent = total.spent + e.copper
+				else
+					total.personal = total.personal + e.copper
+				end
+			elseif e.kind == "expense" then
+				total.expenses = total.expenses + e.copper
+				total.expenseBy[e.category] = (total.expenseBy[e.category] or 0) + e.copper
 			elseif e.kind == "sell" then
 				if e.cost then
-					for _, b in ipairs({ bucket(e.strategy), total }) do
+					for _, b in ipairs(business(e) and { bucket(e.strategy), total } or { bucket(e.strategy) }) do
 						b.earned = b.earned + e.copper
 						b.cost = b.cost + e.cost
 						b.profit = b.profit + e.copper - e.cost
 						b.sales = b.sales + 1
 						if e.held then b.held, b.timed = b.held + e.held, b.timed + 1 end
 					end
-					if e.estimated then total.estimated = total.estimated + 1 end
+					if e.estimated and business(e) then total.estimated = total.estimated + 1 end
 				else
 					total.untracked = total.untracked + e.copper
 				end
@@ -208,7 +275,9 @@ function Ledger:Summary(since)
 	-- Lost deposits come out of profit; the cut is already taken out of each sale.
 	total.profit = total.profit - total.deposit
 	for _, lots in pairs(data.lots) do
-		for _, lot in ipairs(lots) do total.holding = total.holding + lot.unit * lot.qty end
+		for _, lot in ipairs(lots) do
+			if business(lot) then total.holding = total.holding + lot.unit * lot.qty end
+		end
 	end
 	return by, total
 end
@@ -222,7 +291,7 @@ function Ledger:Daily(days, now)
 	for _, e in ipairs(self:Data().entries) do
 		local i = days - (today - APG.History:Day(e.t))
 		if i >= 1 and i <= days then
-			if e.kind == "sell" and e.cost then
+			if e.kind == "sell" and e.cost and business(e) then
 				out[i] = out[i] + e.copper - e.cost
 			elseif e.kind == "fee" and e.fee == "deposit" then
 				out[i] = out[i] - e.copper
@@ -232,16 +301,19 @@ function Ledger:Daily(days, now)
 	return out
 end
 
--- What you hold: one row per item, { item, qty, cost, since, strategy }, oldest first.
+-- What you hold for business: one row per item, { item, qty, cost, since, strategy }, oldest
+-- first. Things you bought for yourself aren't stock.
 function Ledger:Stock()
 	local out = {}
 	for itemID, lots in pairs(self:Data().lots) do
 		local row = { item = itemID, qty = 0, cost = 0 }
 		for _, lot in ipairs(lots) do
-			row.qty = row.qty + lot.qty
-			row.cost = row.cost + lot.unit * lot.qty
-			if lot.t and (not row.since or lot.t < row.since) then row.since = lot.t end
-			row.strategy = row.strategy or lot.strategy
+			if business(lot) then
+				row.qty = row.qty + lot.qty
+				row.cost = row.cost + lot.unit * lot.qty
+				if lot.t and (not row.since or lot.t < row.since) then row.since = lot.t end
+				row.strategy = row.strategy or lot.strategy
+			end
 		end
 		if row.qty > 0 then out[#out + 1] = row end
 	end
@@ -264,7 +336,7 @@ end
 function Ledger:Restock(since)
 	local per = {}
 	for _, e in ipairs(self:Data().entries) do
-		if e.kind == "sell" and e.cost and e.t >= (since or 0) then
+		if e.kind == "sell" and e.cost and business(e) and e.t >= (since or 0) then
 			local p = per[e.item] or { item = e.item, profit = 0, sales = 0, held = 0, timed = 0 }
 			per[e.item] = p
 			p.profit, p.sales = p.profit + e.copper - e.cost, p.sales + 1
@@ -284,12 +356,50 @@ end
 function Ledger:ByItem(since)
 	local per = {}
 	for _, e in ipairs(self:Data().entries) do
-		if e.kind == "sell" and e.cost and e.t >= (since or 0) then
+		if e.kind == "sell" and e.cost and business(e) and e.t >= (since or 0) then
 			per[e.item] = (per[e.item] or 0) + e.copper - e.cost
 		end
 	end
 	local list = {}
 	for item, profit in pairs(per) do list[#list + 1] = { item = item, profit = profit } end
+	table.sort(list, function(a, b) return a.profit > b.profit end)
+	return list
+end
+
+-- Where your money went since a time: { materials, trading, personal, expenses = { [category] = copper },
+-- total }. materials: bought for crafting; trading: bought to resell; personal: for yourself.
+function Ledger:Spending(since)
+	local out = { materials = 0, trading = 0, personal = 0, expenses = {}, total = 0 }
+	for _, e in ipairs(self:Data().entries) do
+		if e.t >= (since or 0) then
+			if e.kind == "buy" then
+				local key = e.strategy == "craft" and "materials" or e.strategy == "personal" and "personal" or "trading"
+				out[key], out.total = out[key] + e.copper, out.total + e.copper
+			elseif e.kind == "expense" then
+				out.expenses[e.category] = (out.expenses[e.category] or 0) + e.copper
+				out.total = out.total + e.copper
+			end
+		end
+	end
+	return out
+end
+
+-- Crafted items you sold since a time, materials to sale: list of { item, sold, cost, earned,
+-- profit, inferred, estimated }, best profit first. inferred/estimated count such sales.
+function Ledger:Crafted(since)
+	local per = {}
+	for _, e in ipairs(self:Data().entries) do
+		if e.kind == "sell" and e.cost and e.strategy == "craft" and e.t >= (since or 0) then
+			local p = per[e.item] or { item = e.item, sold = 0, cost = 0, earned = 0, profit = 0, inferred = 0, estimated = 0 }
+			per[e.item] = p
+			p.sold, p.cost, p.earned = p.sold + e.qty, p.cost + e.cost, p.earned + e.copper
+			p.profit = p.earned - p.cost
+			if e.inferred then p.inferred = p.inferred + 1 end
+			if e.estimated then p.estimated = p.estimated + 1 end
+		end
+	end
+	local list = {}
+	for _, p in pairs(per) do list[#list + 1] = p end
 	table.sort(list, function(a, b) return a.profit > b.profit end)
 	return list
 end

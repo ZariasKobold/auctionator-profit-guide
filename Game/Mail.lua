@@ -2,8 +2,8 @@
 -- Mail: reads AH mail into the ledger.
 --   sale invoices      -> a sale (price minus the AH cut) and a "sold" for sale speed
 --   "Auction expired"  -> an "expired" for sale speed
---   won auctions       -> a purchase, when the item was one of our opportunities or a
---                         material for your recipes
+--   won auctions       -> a purchase: for an opportunity's strategy, "craft" for a material
+--                         of your recipes, else "personal" (spending, out of business profit)
 -- Each mail is read once: we remember a fingerprint of it until it would expire.
 -- On Forever, commodities bought outright also send an "Auction won" mail.
 
@@ -44,13 +44,13 @@ local function attachment(i)
 end
 
 -- Which strategy an AH purchase is for: an opportunity's, "craft" for your recipes'
--- materials, or nil (something for yourself, left out of the books).
+-- materials, or "personal" (something for yourself: spending, but not business).
 function Mail:BuyStrategy(itemID)
-	if type(itemID) ~= "number" then return nil end
+	if type(itemID) ~= "number" then return "personal" end
 	local o = APG.byItem[itemID]
 	if o then return o.strategy end
 	if APG.Professions:Materials()[itemID] then return "craft" end
-	return nil
+	return "personal"
 end
 
 -- Reads one mail. Returns true if it was AH mail we recorded.
@@ -77,11 +77,8 @@ function Mail:ReadOne(i, now)
 		recorded = true
 	elseif kind == "buyer" and bid then
 		local itemID = attachment(i) or APG.Items:IDFromName(itemName)
-		local strategy = Mail:BuyStrategy(itemID)
-		if strategy then
-			local o = APG.byItem[itemID]
-			APG.Ledger:Buy(itemID, count or (o and o.qty) or 1, bid, strategy, now)
-		end
+		local o = APG.byItem[itemID]
+		APG.Ledger:Buy(itemID, count or (o and o.qty) or 1, bid, Mail:BuyStrategy(itemID), now)
 		recorded = true
 	else
 		local expired = subjectPattern(AUCTION_EXPIRED_MAIL_SUBJECT)

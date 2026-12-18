@@ -212,6 +212,31 @@ function Professions:OnCast(spellID, now)
 	return APG.Ledger:Craft(r.creates.item, made(r), r.reagents, now)
 end
 
+-- A recipe one of your characters knows that makes product, as { made, reagents }, or nil.
+-- Crafts can happen on an alt and be sold on this character.
+function Professions:YourRecipeFor(product)
+	if type(product) ~= "number" then return nil end
+	local mine = {}
+	for _, known in pairs(APG.db.knownBy or {}) do
+		for id in pairs(known) do mine[id] = true end
+	end
+	for _, r in ipairs(APG.Analyze:Recipes()) do
+		if mine[r.id] and r.creates and r.creates.item == product and r.reagents and r.reagents[1] then
+			return { made = made(r), reagents = r.reagents }
+		end
+	end
+	return nil
+end
+
+-- How many of an item you have in your bags and bank, or nil.
+function Professions:HeldCount(itemID)
+	if not (C_Item and type(C_Item.GetItemCount) == "function") then return nil end
+	local ok, n = pcall(C_Item.GetItemCount, itemID, true)
+	return ok and APG:Number(n) or nil
+end
+
+APG.Ledger.inferRecipe = function(itemID) return Professions:YourRecipeFor(itemID) end
+APG.Ledger.heldCount = function(itemID) return Professions:HeldCount(itemID) end
 APG.Ledger.estimateMaterial = function(itemID) return Professions:MaterialPrice(itemID) end
 APG.Ledger.estimateCost = function(itemID) return Professions:CraftCost(itemID) end
 

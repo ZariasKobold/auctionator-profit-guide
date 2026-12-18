@@ -146,38 +146,180 @@ local function unitPrice(ctx, itemID)
 end
 Strategies.UnitPrice = unitPrice
 
+-- Crafting in batches. Buying 1000 of a material costs more per unit than buying the
+-- cheapest 12, so a batch buys each material cheapest first and stops at the first craft
+-- whose materials cost more than it sells for.
+local LADDER_FRESH = 30 * 60 -- a searched ladder is trusted for 30 minutes
+Strategies.LADDER_FRESH = LADDER_FRESH
+local CRAFT_MAX = 200        -- most crafts one batch plans
+
+-- Where to get one material, cheapest first: { rows = { { unit, qty, vendor } }, exact }.
+-- AH rows come from a searched ladder (exact), else are guessed from the scan: the
+-- cheapest listing, then the rest at the next price. A vendor who sells it without a
+-- limit caps the price: AH rows at or above it are dropped and the vendor row is endless.
+local function materialSupply(ctx, itemID)
+	local e = ctx.entries and ctx.entries[itemID]
+	local ladder = ctx.ladders and ctx.ladders[itemID]
+	local exact = ladder and ladder.rows and #ladder.rows > 0 and ctx.now - (ladder.t or 0) < LADDER_FRESH
+	local rows = {}
+	if exact then
+		for _, row in ipairs(ladder.rows) do rows[#rows + 1] = { unit = row.unit, qty = row.qty } end
+	elseif e and e.last then
+		local low = (e.lowQty and e.lowQty > 0) and e.lowQty or 1
+		if e.qty and e.qty > 0 and e.qty < low then low = e.qty end
+		rows[1] = { unit = e.last, qty = low }
+		local rest = e.qty and (e.qty - low) or math.huge
+		if rest > 0 then rows[2] = { unit = e.second or e.last, qty = rest } end
+	end
+	local v = ctx.vendorItems and ctx.vendorItems[itemID]
+	if v and v.price and v.price > 0 and not v.limited then
+		local vu = v.price / (v.per or 1)
+		local kept = {}
+		for _, row in ipairs(rows) do
+			if row.unit < vu then kept[#kept + 1] = row end
+		end
+		kept[#kept + 1] = { unit = vu, qty = math.huge, vendor = true }
+		if #kept == 1 then exact = true end -- vendor only: the price is fixed
+		rows = kept
+	end
+	return { rows = rows, exact = exact or false }
+end
+Strategies.MaterialSupply = materialSupply
+
+-- Cost of the next n units from a supply, starting at cursor { i, used }. Returns the cost
+-- and the cursor after, or nil when the supply runs out.
+local function takeUnits(rows, cursor, n)
+	local i, used, cost = cursor.i, cursor.used, 0
+	while n > 0 do
+		local row = rows[i]
+		if not row then return nil end
+		local take = math.min(n, row.qty - used)
+		cost, n, used = cost + take * row.unit, n - take, used + take
+		if used >= row.qty then i, used = i + 1, 0 end
+	end
+	return cost, { i = i, used = used }
+end
+
+-- Plans a batch. mats: list of { item, count, rows }. valueEach: what one craft brings in
+-- after fees. Crafts while the next one still makes money, up to maxCrafts.
+-- Returns { crafts, cost, first, stop, bought = { [item] = { qty, top } } }:
+--   first  materials cost of the first craft (nil when even that can't be bought)
+--   stop   "price" (next craft wouldn't pay), "supply" (not enough listed), or "max"
+function Strategies.CraftBatch(mats, valueEach, maxCrafts)
+	local cursors, bought = {}, {}
+	for k, m in ipairs(mats) do
+		cursors[k] = { i = 1, used = 0 }
+		bought[m.item] = { qty = 0, top = 0 }
+	end
+	local crafts, cost, first, stop = 0, 0, nil, "max"
+	while crafts < maxCrafts do
+		local marginal, after = 0, {}
+		for k, m in ipairs(mats) do
+			local c, cur = takeUnits(m.rows, cursors[k], m.count)
+			if not c then marginal = nil break end
+			marginal, after[k] = marginal + c, cur
+		end
+		if not marginal then stop = "supply" break end
+		if crafts == 0 then first = marginal end
+		if marginal >= valueEach then stop = "price" break end
+		for k, m in ipairs(mats) do
+			-- The priciest row this craft reached (the cursor sits past it when a row ran out).
+			local cur = after[k]
+			local row = m.rows[cur.used > 0 and cur.i or cur.i - 1]
+			local b = bought[m.item]
+			b.qty = b.qty + m.count
+			if row and row.unit > b.top then b.top = row.unit end
+			cursors[k] = cur
+		end
+		crafts, cost = crafts + 1, cost + marginal
+	end
+	return { crafts = crafts, cost = cost, first = first, stop = stop, bought = bought }
+end
+
+local function itemName(ctx, itemID)
+	local info = ctx.item and ctx.item(itemID)
+	return info and info.name or ("item " .. itemID)
+end
+
 -- Materials cost less than what the crafted item sells for.
 function Strategies.craft(ctx)
 	local out = {}
 	for _, r in ipairs(ctx.recipes or {}) do
 		local hidden = ctx.hideProfessions and r.profession and ctx.hideProfessions[r.profession]
 		if r.creates and not hidden and (not ctx.known or ctx.known[r.id]) then
-			local cost = 0
+			local mats, guessed = {}, {}
 			for _, reagent in ipairs(r.reagents or {}) do
-				local p = unitPrice(ctx, reagent.item)
-				if not p then cost = nil break end
-				cost = cost + p * reagent.count
+				local s = materialSupply(ctx, reagent.item)
+				if #s.rows == 0 then mats = nil break end
+				mats[#mats + 1] = { item = reagent.item, count = reagent.count, rows = s.rows, vendorOnly = s.rows[1].vendor }
+				if not s.exact then guessed[#guessed + 1] = itemName(ctx, reagent.item) end
 			end
 			local product = r.creates.item
 			local made = ((r.creates.min or 1) + (r.creates.max or r.creates.min or 1)) / 2
 			local e = ctx.entries and ctx.entries[product]
 			local sell, basis = Profit:SellPrice(e, ctx.now, false)
-			local revenue = sell and Profit:Net(sell, made, ctx.cut)
+			local valueEach = sell and sell * made * (1 - ctx.cut)
 			local vendor = ctx.vendorSell and ctx.vendorSell(product)
 			local where = "ah"
-			if vendor and (not revenue or vendor * made > revenue) then
-				revenue, sell, basis, where = vendor * made, vendor, "vendor price", "vendor"
+			if vendor and (not valueEach or vendor * made > valueEach) then
+				valueEach, sell, basis, where = vendor * made, vendor, "vendor price", "vendor"
 			end
-			if cost and revenue then
-				local conf, reasons = 1, {}
-				if where == "ah" then conf, reasons = confidence(ctx, e, product) end
-				out[#out + 1] = Profit:Finish({
-					strategy = "craft", itemID = product, recipeID = r.id, buyUnit = cost, qty = 1,
-					sellUnit = sell, sellWhere = where, basis = basis, made = made,
-					cost = cost, revenue = revenue, slots = 1, confidence = conf, reasons = reasons,
-					known = ctx.known and true or nil,
-					action = "Craft " .. (r.name or "it") .. (r.profession and (" (" .. r.profession .. ")") or ""),
-				})
+			if mats and valueEach then
+				-- Vendors buy any number; the AH only about what sold there this week.
+				local maxCrafts = CRAFT_MAX
+				if where == "ah" then
+					local d = History:Demand(e, ctx.now)
+					maxCrafts = math.max(1, math.min(CRAFT_MAX, math.floor(((d and d.sold) or 0) / made)))
+				end
+				local plan = Strategies.CraftBatch(mats, valueEach, maxCrafts)
+				if plan.first then
+					local conf, reasons = 1, {}
+					if where == "ah" then conf, reasons = confidence(ctx, e, product) end
+					local crafts, cost = plan.crafts, plan.cost
+					if crafts == 0 then crafts, cost = 1, plan.first end -- a loss: shown only if minProfit allows
+					local revenue = where == "ah" and Profit:Net(sell, made * crafts, ctx.cut) or valueEach * crafts
+					-- What to buy, and the most each material can cost before a craft stops paying.
+					local shopping = {}
+					for k, m in ipairs(mats) do
+						local b = plan.bought[m.item]
+						if b.qty > 0 then
+							shopping[#shopping + 1] = { item = m.item, qty = b.qty, top = b.top, vendor = m.vendorOnly }
+							local line = string.format("%d %s", b.qty, itemName(ctx, m.item))
+							if m.vendorOnly then
+								reasons[#reasons + 1] = "buy " .. line .. " from a vendor"
+							else
+								local others = 0
+								for k2, m2 in ipairs(mats) do
+									if k2 ~= k then others = others + m2.rows[1].unit * m2.count end
+								end
+								local breakEven = math.floor((valueEach - others) / m.count)
+								reasons[#reasons + 1] = string.format("buy %s, up to %s each (pays up to %s)",
+									line, APG:Money(b.top, true), APG:Money(breakEven, true))
+							end
+						end
+					end
+					if plan.stop == "price" and plan.crafts > 0 then
+						reasons[#reasons + 1] = "stops there: the next craft's materials cost more than it brings in"
+					elseif plan.stop == "supply" and plan.crafts > 0 then
+						reasons[#reasons + 1] = "stops there: no more materials listed"
+					elseif plan.stop == "max" and where == "ah" and crafts > 1 then
+						reasons[#reasons + 1] = "about as many as sold on the AH this week"
+					end
+					if #guessed > 0 then
+						conf = conf * 0.7
+						reasons[#reasons + 1] = "material costs guessed from the scan: search " ..
+							table.concat(guessed, ", ") .. " for the real listings"
+					end
+					out[#out + 1] = Profit:Finish({
+						strategy = "craft", itemID = product, recipeID = r.id, buyUnit = cost / crafts, qty = crafts,
+						sellUnit = sell, sellWhere = where, basis = basis, made = made,
+						cost = cost, revenue = revenue, slots = slotsFor(ctx, product, math.ceil(made * crafts)),
+						confidence = conf, reasons = reasons, shopping = shopping, exact = #guessed == 0 or nil,
+						known = ctx.known and true or nil,
+						action = "Craft " .. (crafts > 1 and (crafts .. "x ") or "") .. (r.name or "it") ..
+							(r.profession and (" (" .. r.profession .. ")") or ""),
+					})
+				end
 			end
 		end
 	end
@@ -239,7 +381,6 @@ end
 -- next one as the new floor, so you relist just under it, or at the usual price if that's
 -- lower. Picks the k that makes the most. Returns nil when no buyout pays.
 --   { count (listings bought), units, cost, relist, revenue, profit, floor (next listing or nil) }
-local LADDER_FRESH = 30 * 60 -- a searched ladder is trusted for 30 minutes
 local RESET_MAX_DAYS = 14    -- skip resets that would take longer than this to sell
 
 function Strategies.ResetPlan(rows, usual, cut, deposit)

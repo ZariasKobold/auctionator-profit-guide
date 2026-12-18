@@ -163,8 +163,10 @@ class StrategyTests(EngineTestCase):
         self.assertEqual(self.find("craft"), [])
         self.apg.Professions.Known(self.apg.Professions)[100] = True
         o = self.find("craft")[0]
-        self.assertEqual(o["cost"], 50)
-        self.assertAlmostEqual(o["profit"], 200 * 0.95 - 50)
+        # Sold on the AH: a batch of about what sold this week (one fewer listed each day).
+        self.assertEqual(o["qty"], 6)
+        self.assertEqual(o["buyUnit"], 50)
+        self.assertAlmostEqual(o["profit"], 200 * 6 * 0.95 - 50 * 6)
         # Hiding the profession hides it; "all recipes" ignores what you know.
         craft.hide.Mining = True
         self.assertEqual(self.find("craft"), [])
@@ -747,7 +749,7 @@ class CraftLedgerTests(EngineTestCase):
     def test_materials_bought_crafted_and_sold(self):
         M, L = self.apg.Mail, self.apg.Ledger
         self.assertEqual(M.BuyStrategy(M, 2), "craft")  # a material of your recipe
-        self.assertIsNone(M.BuyStrategy(M, 4))           # gear for yourself: left out
+        self.assertEqual(M.BuyStrategy(M, 4), "personal")  # gear for yourself: spending, not business
         L.Buy(L, 2, 10, 1000, "craft", NOW)
         g = self.lua.globals()
         g.FIRE("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-1", 900)
@@ -777,6 +779,126 @@ class CraftLedgerTests(EngineTestCase):
         # Something with no recipe stays untracked.
         L.Sell(L, 4, 1, 500, "ah", NOW)
         self.assertEqual(self.entries()[-1]["strategy"], "untracked")
+
+
+    def test_sale_of_a_craft_never_recorded_uses_materials_gone_from_bags(self):
+        L = self.apg.Ledger
+        self.record(2, [50] * 3)  # Copper Ore at 50c today
+        L.Buy(L, 2, 10, 1000, "craft", NOW - 3600)  # 100c each
+        # The craft casts were missed; 6 ore are still in your bags, so 4 went into bars.
+        self.lua.execute("C_Item.GetItemCount = function(id) return id == 2 and 6 or 0 end")
+        L.Sell(L, 3, 2, 900, "ah", NOW)
+        sale = self.entries()[-1]
+        self.assertEqual((sale["cost"], sale["strategy"], sale.get("inferred"), sale.get("estimated")),
+                         (400, "craft", True, None))
+        self.assertEqual(self.db.ledger["lots"][2][1]["qty"], 6)
+        # A third bar: no more ore gone from your bags, so it falls back to today's ore price.
+        L.Sell(L, 3, 1, 450, "ah", NOW)
+        sale = self.entries()[-1]
+        self.assertEqual((sale["cost"], sale.get("inferred"), sale.get("estimated")), (100, None, True))
+        crafted = to_py(L.Crafted(L, 0))
+        self.assertEqual((crafted[0]["item"], crafted[0]["sold"], crafted[0]["cost"], crafted[0]["profit"]),
+                         (3, 3, 500, 1350 - 500))
+        # Ore you bought "for yourself" still becomes a material when you craft with it.
+        L.Buy(L, 2, 4, 800, "personal", NOW)
+        self.lua.execute("C_Item.GetItemCount = function(id) return 0 end")
+        L.Sell(L, 3, 1, 450, "ah", NOW)
+        sale = self.entries()[-1]
+        self.assertEqual((sale["strategy"], sale.get("inferred")), ("craft", True))
+
+    def test_partly_missing_materials_are_estimated(self):
+        L = self.apg.Ledger
+        self.record(2, [50] * 3)
+        L.Buy(L, 2, 1, 100, "craft", NOW - 3600)
+        self.lua.execute("C_Item.GetItemCount = function() return 0 end")
+        L.Sell(L, 3, 1, 450, "ah", NOW)  # needs 2 ore: 1 bought (100c), 1 at today's 50c
+        sale = self.entries()[-1]
+        self.assertEqual((sale["cost"], sale.get("inferred"), sale.get("estimated")), (150, True, True))
+
+    def test_vendor_sale_of_a_crafted_item(self):
+        L, Mer = self.apg.Ledger, self.apg.Merchant
+        L.Buy(L, 2, 2, 200, "craft", NOW - 3600)
+        self.lua.execute("C_Item.GetItemCount = function() return 0 end")
+        self.run_lua("APG.Merchant:RecordVendorSales({}, { { itemID = 3, price = 10, qty = 1 } }, ...)", NOW)
+        sale = self.entries()[-1]
+        self.assertEqual((sale["item"], sale["cost"], sale["where"]), (3, 200, "vendor"))
+
+
+class SpendingTests(EngineTestCase):
+    def entries(self):
+        return [to_py(e) for e in to_py(self.db.ledger["entries"])]
+
+    def test_every_purchase_counts_personal_stays_out_of_profit(self):
+        L = self.apg.Ledger
+        L.Buy(L, 4, 1, 5000, "personal", NOW)
+        L.Buy(L, 1, 2, 100, "vendorFlip", NOW)
+        L.Sell(L, 4, 1, 3000, "vendor", NOW)  # sold your old sword: not a business loss
+        by, total = L.Summary(L, 0)
+        total = to_py(total)
+        self.assertEqual((total["spent"], total["personal"], total["profit"], total["sales"]), (100, 5000, 0, 0))
+        self.assertEqual(to_py(by)["personal"]["profit"], -2000)
+        self.assertEqual([r["item"] for r in to_py(L.Stock(L))], [1])
+        self.assertEqual(to_py(L.Daily(L, 7, NOW))[6], 0)
+
+    def test_vendor_purchases_and_money_drops(self):
+        S, Mer, L = self.apg.Spending, self.apg.Merchant, self.apg.Ledger
+        self.lua.execute("""
+            GetMerchantItemID = function(i) return ({ 6, 4 })[i] end
+            GetMerchantItemInfo = function(i)
+              if i == 1 then return "Coarse Thread", 0, 10, 1, -1, true, true, false end
+              return "Green Sword", 0, 5000, 1, -1, true, true, false
+            end
+        """)
+        self.run_lua("""
+            APG.db.recipes = { [901] = { id = 901, reagents = { { item = 6, count = 1 } }, creates = { item = 5, min = 1, max = 1 } } }
+            APG.Professions:Known()[901] = true
+        """)
+        S.last = 100000
+        S.Open(S, "merchant")
+        Mer.OnBuy(Mer, 1, 5, NOW)   # 5 thread: a material
+        Mer.OnBuy(Mer, 2, None, NOW)  # a sword for yourself
+        self.assertIsNone(S.OnMoney(S, 100000 - 5050, NOW))  # both purchases, already recorded
+        S.OnMoney(S, 100000 - 5050 - 700, NOW + 1)           # the rest: repairs
+        S.Close(S, "merchant", NOW + 2)
+        S.OnMoney(S, 94250 + 1000, NOW + 3)                  # income is not spending
+        S.Open(S, "taxi"); S.Close(S, "taxi", NOW + 100)
+        S.OnMoney(S, 95250 - 200, NOW + 103)                 # paid as the flight map closed
+        S.Open(S, "auction")
+        self.assertIsNone(S.OnMoney(S, 95050 - 900, NOW + 200))  # AH: from mail and postings
+        S.Close(S, "auction", NOW + 201)
+        S.OnMoney(S, 94150 - 50, NOW + 500)                  # no window: other
+        buys = [(e["item"], e["copper"], e["strategy"]) for e in self.entries() if e["kind"] == "buy"]
+        self.assertEqual(buys, [(6, 50, "craft"), (4, 5000, "personal")])
+        spent = to_py(L.Spending(L, 0))
+        self.assertEqual((spent["materials"], spent["personal"], spent["total"]), (50, 5000, 50 + 5000 + 700 + 200 + 50))
+        self.assertEqual(spent["expenses"], {"repairs": 700, "flights": 200, "other": 50})
+        _, total = L.Summary(L, 0)
+        self.assertEqual(to_py(total)["expenses"], 950)
+
+    def test_money_events_and_spending_view(self):
+        g = self.lua.globals()
+        self.lua.execute("MONEY = 5000; GetMoney = function() return MONEY end")
+        g.FIRE("PLAYER_ENTERING_WORLD")
+        g.FIRE("TRAINER_SHOW")
+        self.lua.execute("MONEY = 4000")
+        g.FIRE("PLAYER_MONEY")
+        self.assertEqual(to_py(self.apg.Ledger.Spending(self.apg.Ledger, 0))["expenses"], {"training": 1000})
+        P = self.apg.Panel
+        rows = [to_py(r["cells"]) for r in to_py(P.LedgerSpending(P, NOW)["rows"])]
+        self.assertTrue(any(r.get("name", "").strip() == "Training" and r["profit"] == "10s" for r in rows))
+        self.assertTrue(any("Total spent" in r.get("name", "") for r in rows))
+
+    def test_mail_records_personal_purchases(self):
+        self.lua.execute("""
+            MAILS = { { subject = "Auction won: Green Boots", invoice = { "buyer", "Green Boots", "Seller", 2500, 0, 0, 0, 0, 0, 0, 1 } } }
+            GetInboxNumItems = function() return #MAILS end
+            GetInboxHeaderInfo = function(i) return nil, nil, "Auction House", MAILS[i].subject, 0, 0, 29.5 end
+            GetInboxInvoiceInfo = function(i) return unpack(MAILS[i].invoice) end
+        """)
+        self.apg.Items.Learn(self.apg.Items, "Green Boots", 5)
+        self.apg.Mail.ReadInbox(self.apg.Mail, NOW)
+        e = self.entries()[-1]
+        self.assertEqual((e["kind"], e["item"], e["copper"], e["strategy"]), ("buy", 5, 2500, "personal"))
 
 
 class BuildDataTests(unittest.TestCase):

@@ -112,6 +112,8 @@ Panel.LEDGER_VIEWS = {
 		"Your best and worst items, and a restock list: items that sold quickly at a profit, worth buying again." } },
 	{ key = "stock", label = "Stock", tip = { "Stock on hand",
 		"Everything you bought that hasn't sold yet: what you paid, what it's worth now, and how long you've held it. Older than 3 days gets advice." } },
+	{ key = "spending", label = "Spending", tip = { "Spending",
+		"Everywhere your gold went: crafting materials, things bought to resell, things bought for yourself, and upkeep (repairs, training, flights, postage, trades...). Gold you spend with no window open counts as Other." } },
 }
 
 Panel.GATHER_VIEWS = {
@@ -183,6 +185,10 @@ function Panel:LedgerSummary(now)
 	if t[3].untracked > 0 then
 		rows[#rows + 1] = wide("Other AH sales (bought before tracking)", money(t[3].untracked))
 	end
+	local spent = APG.Ledger:Spending(now - 7 * DAY)
+	if spent.total > 0 then
+		rows[#rows + 1] = wide("Spent this week, everything included (see Spending): " .. money(spent.total), "")
+	end
 	if t[3].estimated > 0 then
 		rows[#rows + 1] = wide(string.format("%d crafted sales costed at today's material prices (materials bought before tracking)", t[3].estimated), "")
 	end
@@ -234,6 +240,17 @@ function Panel:LedgerItems()
 		rows[#rows + 1] = heading("Worst items")
 		for _, p in ipairs(losers) do item(p) end
 	end
+	local crafted = APG.Ledger:Crafted(0)
+	if #crafted > 0 then
+		rows[#rows + 1] = heading("Crafted: materials to sale")
+		for i = 1, math.min(8, #crafted) do
+			local c = crafted[i]
+			local note = string.format("%s sold, mats %s", tostring(math.floor(c.sold + 0.5)), money(c.cost))
+			if c.estimated > 0 then note = note .. " *" end
+			item(c, note)
+		end
+		rows[#rows + 1] = wide("   * some materials costed at today's prices (not seen bought)", "")
+	end
 	local restock = APG.Ledger:Restock(0)
 	rows[#rows + 1] = heading("Restock: sold fast at a profit")
 	if #restock == 0 then rows[#rows + 1] = wide("   Nothing yet: needs 2+ quick, profitable sales of an item.", "") end
@@ -241,7 +258,7 @@ function Panel:LedgerItems()
 		local r = restock[i]
 		item(r, string.format("%d sold%s", r.sales, r.days and string.format(", %.1fd", r.days) or ""))
 	end
-	if #list == 0 then rows = { wide("No tracked sales yet.", "") } end
+	if #list == 0 and #crafted == 0 then rows = { wide("No tracked sales yet.", "") } end
 	return { headers = { name = "Item", each = "", profit = "Profit" }, rows = rows }
 end
 
@@ -280,6 +297,32 @@ function Panel:LedgerStock(now)
 	return { headers = { name = "Item", strategy = "Advice", each = "Paid", total = "Worth now", profit = "Gain", roi = "Held" }, rows = rows }
 end
 
+function Panel:LedgerSpending(now)
+	now = now or APG:Now()
+	local t = { APG.Ledger:Spending(now - DAY), APG.Ledger:Spending(now - 7 * DAY), APG.Ledger:Spending(0) }
+	local rows = {}
+	local function row(label, fn)
+		local a, b, c = fn(t[1]), fn(t[2]), fn(t[3])
+		if c > 0 then
+			rows[#rows + 1] = { cells = { name = label, each = money(a), total = money(b), profit = money(c) } }
+		end
+	end
+	rows[#rows + 1] = heading("Bought")
+	row("   Crafting materials", function(x) return x.materials end)
+	row("   To resell", function(x) return x.trading end)
+	row("   For yourself", function(x) return x.personal end)
+	rows[#rows + 1] = heading("Upkeep")
+	for _, key in ipairs(APG.Spending.ORDER) do
+		row("   " .. APG.Spending.NAMES[key], function(x) return x.expenses[key] or 0 end)
+	end
+	if t[3].total == 0 then
+		rows = { wide("Nothing spent yet. Purchases, repairs, flights and the rest show up here as you play.", "") }
+	else
+		row(GOLD:format("Total spent"), function(x) return x.total end)
+	end
+	return { headers = { name = "Spending", each = "Today", total = "7 days", profit = "All time" }, rows = rows }
+end
+
 function Panel:ViewData(now)
 	local v = self.view[self.filter]
 	if self.filter == "gather" then
@@ -292,6 +335,7 @@ function Panel:ViewData(now)
 	if v == "strategies" then return self:LedgerStrategies() end
 	if v == "items" then return self:LedgerItems() end
 	if v == "stock" then return self:LedgerStock(now) end
+	if v == "spending" then return self:LedgerSpending(now) end
 	return self:LedgerSummary(now)
 end
 
@@ -666,7 +710,11 @@ function Panel:ShowTooltip(row)
 	if info and info.link then GameTooltip:SetHyperlink(info.link) else GameTooltip:SetText(APG.Items:Name(o.itemID)) end
 	GameTooltip:AddLine(" ")
 	GameTooltip:AddLine(o.action, 1, 0.82, 0)
-	GameTooltip:AddDoubleLine("Buy", string.format("%d at %s", o.qty or 1, APG:Money(o.buyUnit or 0)), 1, 1, 1, 1, 1, 1)
+	if o.strategy == "craft" then
+		GameTooltip:AddDoubleLine("Craft", string.format("%d, materials %s each", o.qty or 1, APG:Money(o.buyUnit or 0)), 1, 1, 1, 1, 1, 1)
+	else
+		GameTooltip:AddDoubleLine("Buy", string.format("%d at %s", o.qty or 1, APG:Money(o.buyUnit or 0)), 1, 1, 1, 1, 1, 1)
+	end
 	if o.sellUnit then
 		GameTooltip:AddDoubleLine("Sell", string.format("%s each (%s)", APG:Money(o.sellUnit), o.basis or o.sellWhere or ""), 1, 1, 1, 1, 1, 1)
 	end

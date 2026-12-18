@@ -98,7 +98,8 @@ function Merchant:UpdateMarks()
 end
 
 ------------------------------------------------------------------------------
--- Ledger: vendor flips bought, and flipped items sold to vendors (from the buyback list)
+-- Ledger: everything bought from vendors, and items you bought or crafted sold back to them
+-- (from the buyback list)
 ------------------------------------------------------------------------------
 
 local function buybackList()
@@ -129,8 +130,8 @@ function Merchant:RecordVendorSales(before, after, now)
 		local sig = signature(l)
 		if (counts[sig] or 0) > 0 then
 			counts[sig] = counts[sig] - 1
-		elseif lots[l.itemID] then
-			-- Only items we bought to flip: selling your own junk isn't a trade.
+		elseif lots[l.itemID] or (APG.Ledger.inferRecipe and APG.Ledger.inferRecipe(l.itemID)) then
+			-- Only items you bought or can craft: selling looted junk isn't a trade.
 			APG.Ledger:Sell(l.itemID, l.qty, l.price, "vendor", now)
 		end
 	end
@@ -138,14 +139,34 @@ end
 
 local buybackAtOpen
 
+-- Which strategy a vendor purchase is for: a vendor flip, a material of your recipes, or yourself.
+function Merchant:BuyStrategy(itemID)
+	local o = APG.byItem[itemID]
+	if o and o.strategy == "vendorFlip" then return "vendorFlip" end
+	if APG.Professions:Materials()[itemID] then return "craft" end
+	return "personal"
+end
+
+function Merchant:OnBuy(index, qty, now)
+	local itemID, price, per = self:Read(index)
+	if not itemID or not price or price <= 0 then return end
+	qty = APG:Number(qty) or per
+	local total = price / per * qty
+	APG.Spending:Explain(total, now)
+	APG.Ledger:Buy(itemID, qty, total, self:BuyStrategy(itemID), now)
+end
+
 local function onBuy(index, qty)
-	if not APG.db then return end
-	local itemID, price, per = Merchant:Read(index)
-	local o = itemID and APG.byItem[itemID]
-	if o and o.strategy == "vendorFlip" then
-		qty = APG:Number(qty) or per
-		APG.Ledger:Buy(itemID, qty, price / per * qty, "vendorFlip")
-	end
+	if APG.db then pcall(Merchant.OnBuy, Merchant, index, qty) end
+end
+
+-- Buying back something you sold costs money, but it's your own item: not spending.
+local function onBuyback(index)
+	if not APG.db or type(GetBuybackItemInfo) ~= "function" then return end
+	-- The buyback price is for the whole stack.
+	local ok, _, _, price = pcall(GetBuybackItemInfo, index)
+	price = ok and APG:Number(price)
+	if price then APG.Spending:Explain(price) end
 end
 
 local frame = CreateFrame("Frame")
@@ -189,6 +210,7 @@ end)
 table.insert(APG.onLoad, function()
 	if type(hooksecurefunc) ~= "function" then return end
 	if type(BuyMerchantItem) == "function" then hooksecurefunc("BuyMerchantItem", onBuy) end
+	if type(BuybackItem) == "function" then hooksecurefunc("BuybackItem", onBuyback) end
 	if type(MerchantFrame_UpdateMerchantInfo) == "function" then
 		hooksecurefunc("MerchantFrame_UpdateMerchantInfo", function() pcall(Merchant.UpdateMarks, Merchant) end)
 	end

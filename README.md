@@ -38,7 +38,7 @@ Every opportunity shows cost, profit, return on investment, and a **confidence**
 |---|---|
 | `/apg` | Open or close the Profit panel |
 | `/apg plan` | The best flips for your gold and free bag space |
-| `/apg ledger` | Your books: Summary, Strategies, Items, and Stock views |
+| `/apg ledger` | Your books: Summary, Strategies, Items, Stock, and Spending views |
 | `/apg farm` | Start or stop a farming session |
 | `/apg goal 50g` | Set a weekly profit goal (shown on the ledger's Summary) |
 | `/apg cut neutral 15` | Set an auction house's cut (defaults: 5% faction, 15% neutral) |
@@ -48,14 +48,17 @@ Every opportunity shows cost, profit, return on investment, and a **confidence**
 
 ### The ledger
 
-The Ledger tab works like a shop's books, with four views (buttons along the bottom):
+The Ledger tab works like a shop's books, with five views (buttons along the bottom):
 
 - **Summary:** profit, sales, money taken, margin, and fees (the AH cut plus deposits lost on expired auctions) for today, the last 7 days, and all time. Below that: profit this session and per hour, your stock on hand, a 7-day profit chart, and your weekly goal.
 - **Strategies:** sales, profit, return on investment, average days to sell, and how much of what you list actually sells, per strategy.
-- **Items:** your 5 best and worst items, and a restock list of items that sold quickly at a profit.
+- **Items:** your 5 best and worst items, your crafted items from materials to sale (what the materials cost, what they sold for, the profit), and a restock list of items that sold quickly at a profit.
 - **Stock:** everything you bought that hasn't sold: what you paid, what it's worth now, how long you've held it, and advice once it's older than 3 days (relist, vendor it, or hold).
+- **Spending:** everywhere your gold went, for today, 7 days, and all time: crafting materials, things bought to resell, things bought for yourself, and upkeep (repairs, training, flights, postage and COD, trades with players, guild bank, barber, other).
 
-Purchases are recorded when they were one of the addon's opportunities: AH purchases (from won-auction mail and commodity buys) and vendor-flip buys. Sales come from AH sale mail and from selling flipped items to vendors. Profit is matched oldest-purchase-first, so it lands on the strategy that bought the item. Listings you post are remembered with their deposit, so an expired auction counts its lost deposit.
+Every purchase is recorded: AH purchases (from won-auction mail and commodity buys) and everything bought from vendors. A purchase that isn't an opportunity or a material of your recipes counts as bought for yourself: it shows under Spending but stays out of your business profit and stock. Other gold you spend is named by the window that was open: a merchant (repairs), trainer, flight master, mailbox, trade, guild bank, or barber.
+
+Crafting is tracked from materials to sale. When you craft, the materials you bought become the crafted item, at what they cost. If a craft was missed, selling something one of your characters can craft matches it to the materials you bought that are no longer in your bags, so the sale still shows its real material cost. Materials you never bought (gathered, or bought before tracking) are priced at today's market and marked with a star. Sales come from AH sale mail and from selling items you bought or crafted to vendors. Profit is matched oldest-purchase-first, so it lands on the strategy that bought the item. Listings you post are remembered with their deposit, so an expired auction counts its lost deposit.
 
 ### Gathering
 

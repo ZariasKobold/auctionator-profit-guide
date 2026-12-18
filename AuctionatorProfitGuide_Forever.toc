@@ -2,7 +2,7 @@
 ## Title: Auctionator |cffffd100Profit Guide|r
 ## Notes: Finds things to buy and resell for a profit, on top of Auctionator: vendor snipes, underpriced listings, vendor flips, crafting, disenchanting, market resets, gathering. Open with /apg.
 ## Author: Draconic Designs
-## Version: 0.5.1
+## Version: 0.6.0
 ## X-License: MIT
 ## Dependencies: Auctionator
 ## SavedVariables: AuctionatorProfitGuideDB
@@ -28,6 +28,7 @@ Game\Scan.lua
 Game\Merchant.lua
 Game\Mail.lua
 Game\Professions.lua
+Game\Spending.lua
 Game\Farm.lua
 UI\Panel.lua
 UI\Tooltip.lua
